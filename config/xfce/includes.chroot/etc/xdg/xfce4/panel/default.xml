@@ -51,6 +51,7 @@
       <property name="button-title" type="string" value="BlankOn" />
     </property>
     <property name="plugin-2" type="string" value="tasklist">
+      <property name="show-handle" type="bool" value="false"/>
       <property name="grouping" type="uint" value="1" />
     </property>
     <property name="plugin-3" type="string" value="separator">
