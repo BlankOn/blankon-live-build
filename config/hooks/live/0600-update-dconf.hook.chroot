@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+echo "[BlankOn XFCE] Updating dconf database..."
+
+if command -v dconf >/dev/null 2>&1; then
+    dconf update
+else
+    echo "[ERROR] dconf command not found"
+    exit 1
+fi
