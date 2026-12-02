@@ -1,3 +1,13 @@
+/*
+
+Template theme modif buat anuan :)
+
+-- febnug (@fnlqxz)
+
+status: still updated, when fix for release?
+
+*/
+/*
 #applicationmenu-button label {
     font-family: "Cantarell", sans-serif;
     font-weight: bold;
@@ -6,4 +16,35 @@
 
     margin-left: 0px;
     margin-right: 1px;
+}
+*/
+
+#applicationmenu-button image {
+    -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
+    min-width: 78px;
+    min-height: 18px;
+    background-image: url("/usr/share/pixmaps/blankon-logo-text-dark.svg");
+    background-size: 78px 18px;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+
+
+.xfce4-panel {
+    background-color: black;
+    color: white;
+}
+
+wnck-pager {
+  background-color: #313435;
+  color: #cccccc;
+}
+
+wnck-pager:hover {
+  background-color: #3584e4;
+}
+
+wnck-pager:selected {
+  background-color: #313435;
+  color: #ffffff;
 }
