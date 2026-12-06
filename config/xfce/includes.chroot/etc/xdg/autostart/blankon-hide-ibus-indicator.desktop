@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=BlankOn Hide IBus Indicator
+Comment=Hide IBus keyboard indicator from XFCE system tray
+Exec=/usr/local/bin/blankon-hide-ibus-indicator
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
