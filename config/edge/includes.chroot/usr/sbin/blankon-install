@@ -137,11 +137,15 @@ in_target() { chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bi
 	DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 "$@"; }
 
 step "Partitioning $DISK"
-swapoff -a 2>/dev/null || true
+# Load filesystem drivers now, before the copy puts the live system under
+# memory pressure; a late module load failure makes mount report
+# "wrong fs type".
+modprobe -a vfat nls_cp437 nls_ascii btrfs || die "cannot load filesystem modules"
 # Old filesystem signatures inside the partitions survive a new partition
 # table and can make the new filesystems ambiguous to blkid and mount.
 for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do
 	umount "$p" 2>/dev/null || true
+	swapoff "$p" 2>/dev/null || true
 	wipefs -a -q "$p" 2>/dev/null || true
 done
 wipefs -a -q "$DISK"
