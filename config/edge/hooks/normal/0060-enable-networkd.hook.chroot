@@ -2,7 +2,17 @@
 
 set -e
 
-# The edge variant has no desktop network stack; use systemd-networkd and
-# systemd-resolved for networking.
+# The edge variant has no desktop network stack; systemd-networkd and
+# systemd-resolved handle networking and DNS.
 systemctl enable systemd-networkd.service
 systemctl enable systemd-resolved.service
+
+# ifupdown + dhcpcd would run a second DHCP client on the same interface
+# (live-boot writes /etc/network/interfaces when ifupdown is installed).
+apt-get purge -y ifupdown dhcpcd-base
+
+# live-build moves the chroot's resolv.conf to resolv.conf.orig while it
+# builds and restores that file afterwards, which replaces the
+# systemd-resolved symlink with an empty file. Make the saved copy the
+# stub symlink so the restored file points at resolved.
+ln -sfn ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf.orig

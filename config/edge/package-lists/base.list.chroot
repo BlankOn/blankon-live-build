@@ -11,3 +11,4 @@ man-db
 pciutils
 usbutils
 rsync
+libnss-resolve
