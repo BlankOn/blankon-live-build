@@ -49,7 +49,7 @@ lb config noauto \
   --bootloaders "syslinux grub-efi" \
   --checksums sha256 \
   --compression xz \
-  --debian-installer netinst \
+  --debian-installer live \
   --firmware-binary false \
   --firmware-chroot false \
   --iso-application "BlankOn Live" \
