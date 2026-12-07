@@ -12,3 +12,9 @@ pciutils
 usbutils
 rsync
 libnss-resolve
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+efibootmgr
+fdisk
+btrfs-progs
