@@ -50,8 +50,8 @@ lb config noauto \
   --checksums sha256 \
   --compression xz \
   --debian-installer netinst \
-  --firmware-binary true \
-  --firmware-chroot true \
+  --firmware-binary false \
+  --firmware-chroot false \
   --iso-application "BlankOn Live" \
   --iso-publisher "BlankOn Revival Project; https://blankon.github.io" \
   --iso-volume "BlankOn ${ARCHIVE_SUITE}" \

@@ -17,7 +17,6 @@ blankon-live-image-amd64.hybrid.iso
 blankon-live-image-amd64.packages
 config/hooks/normal/0170-remove-python-py.hook.chroot
 config/hooks/normal/0420-update-glx-alternative.hook.chroot
-config/hooks/normal/0440-update-nvidia-alternative.hook.chroot
 config/package-lists/live.list.chroot
 *.build.log
 *.tail100.build.log.txt

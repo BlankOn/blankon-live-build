@@ -1,0 +1,5 @@
+# The edge variant ships no NVIDIA drivers or CUDA: never install them,
+# even as recommends of other packages.
+Package: *nvidia* *cuda*
+Pin: version *
+Pin-Priority: -1

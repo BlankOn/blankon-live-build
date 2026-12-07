@@ -8,7 +8,6 @@ sudo
 zstd
 squashfs-tools
 dosfstools
-linux-headers-amd64
 systemd-zram-generator
 earlyoom
 systemd-timesyncd
