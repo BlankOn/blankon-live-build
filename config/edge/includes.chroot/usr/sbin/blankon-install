@@ -137,8 +137,13 @@ in_target() { chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bi
 	DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 "$@"; }
 
 step "Partitioning $DISK"
-for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do umount "$p" 2>/dev/null || true; done
 swapoff -a 2>/dev/null || true
+# Old filesystem signatures inside the partitions survive a new partition
+# table and can make the new filesystems ambiguous to blkid and mount.
+for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do
+	umount "$p" 2>/dev/null || true
+	wipefs -a -q "$p" 2>/dev/null || true
+done
 wipefs -a -q "$DISK"
 sfdisk --quiet --wipe always --label gpt "$DISK" <<EOF
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
@@ -151,12 +156,13 @@ for _ in 1 2 3 4 5; do [ -b "$ROOT" ] && break; sleep 1; done
 [ -b "$ROOT" ] || die "partition $ROOT did not appear"
 
 step "Creating filesystems"
+wipefs -a -q "$(part 1)" "$ESP" "$ROOT"
 mkfs.vfat -F 32 -n EFI "$ESP" >/dev/null
 mkfs.btrfs -q -f -L blankon "$ROOT"
 
 step "Copying the system (this takes a while)"
 mkdir -p "$TARGET"
-mount -o "$ROOT_OPTS" "$ROOT" "$TARGET"
+mount -t btrfs -o "$ROOT_OPTS" "$ROOT" "$TARGET"
 unsquashfs -f -d "$TARGET" "$SQUASHFS"
 mkdir -p "$TARGET/boot/efi"
 mount "$ESP" "$TARGET/boot/efi"
@@ -167,10 +173,12 @@ if [ -d /sys/firmware/efi/efivars ]; then
 fi
 
 step "Configuring the system"
+ROOT_UUID=$(blkid -p -s UUID -o value "$ROOT") ESP_UUID=$(blkid -p -s UUID -o value "$ESP")
+[ -n "$ROOT_UUID" ] && [ -n "$ESP_UUID" ] || die "could not read filesystem UUIDs of $ROOT / $ESP"
 cat > "$TARGET/etc/fstab" <<EOF
 # <file system>                           <mount point> <type> <options>          <dump> <pass>
-UUID=$(blkid -s UUID -o value "$ROOT") /             btrfs  $ROOT_OPTS  0      0
-UUID=$(blkid -s UUID -o value "$ESP")                            /boot/efi     vfat   umask=0077         0      1
+UUID=$ROOT_UUID /             btrfs  $ROOT_OPTS  0      0
+UUID=$ESP_UUID                            /boot/efi     vfat   umask=0077         0      1
 EOF
 echo "$HOSTNAME_NEW" > "$TARGET/etc/hostname"
 cat > "$TARGET/etc/hosts" <<EOF
