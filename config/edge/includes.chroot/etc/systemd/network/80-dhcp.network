@@ -1,0 +1,7 @@
+# Bring up any wired interface with DHCP (no NetworkManager on the edge variant).
+[Match]
+Type=ether
+Name=en* eth*
+
+[Network]
+DHCP=yes

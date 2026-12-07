@@ -1,0 +1,13 @@
+console-setup
+locales
+ca-certificates
+systemd-resolved
+iproute2
+iputils-ping
+less
+nano
+bash-completion
+man-db
+pciutils
+usbutils
+rsync

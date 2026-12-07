@@ -1,0 +1,8 @@
+#!/bin/sh
+
+set -e
+
+# The edge variant has no desktop network stack; use systemd-networkd and
+# systemd-resolved for networking.
+systemctl enable systemd-networkd.service
+systemctl enable systemd-resolved.service
