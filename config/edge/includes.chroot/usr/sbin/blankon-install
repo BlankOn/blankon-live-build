@@ -65,9 +65,14 @@ live_disk() {
 	lsblk -no PKNAME "$src" 2>/dev/null | head -n1
 }
 
+# Real, writable disks only: no zram swap, loop, optical or read-only
+# devices, and not the disk holding the live medium.
 list_disks() {
 	local skip; skip=$(live_disk)
-	lsblk -dpno NAME,SIZE,MODEL,TYPE | awk -v skip="/dev/$skip" '$NF=="disk" && $1!=skip'
+	lsblk -dpno NAME,TYPE,RO,SIZE,MODEL | awk -v skip="/dev/$skip" '
+		$2 == "disk" && $3 == 0 && $1 != skip && $1 !~ "^/dev/(zram|loop|ram)" {
+			$2 = ""; $3 = ""; print
+		}' | tr -s " "
 }
 
 ask() {  # ask VAR "Prompt" DEFAULT
@@ -82,7 +87,9 @@ if [ -z "$DISK" ]; then
 	ask DISK "Install to disk" "$(list_disks | awk 'NR==1{print $1}')"
 fi
 [ -b "$DISK" ] || die "not a block device: $DISK"
-[ "$(lsblk -dno TYPE "$DISK")" = disk ] || die "$DISK is not a whole disk"
+DISK=$(realpath "$DISK")
+list_disks | awk '{print $1}' | grep -qxF "$DISK" \
+	|| die "$DISK is not an installable disk (choose one of: $(list_disks | awk '{print $1}' | xargs))"
 [ "$(basename "$DISK")" != "$(live_disk)" ] || die "$DISK holds the live medium"
 
 [ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" blankon
