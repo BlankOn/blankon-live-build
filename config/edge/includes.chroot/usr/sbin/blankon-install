@@ -959,7 +959,12 @@ printf '%s:%s\n' "$USERNAME" "$PASSWORD" | in_target chpasswd
 in_target passwd -l root >/dev/null
 
 progress 84 "Building the initramfs..."
-in_target update-initramfs -u -k all
+# The live image leaves the initrd out of its root filesystem (it is only
+# needed in live/ on the medium); build the target's own.
+rm -f "$TARGET"/boot/initrd.img-*
+for k in "$TARGET"/lib/modules/*; do
+	in_target update-initramfs -c -k "$(basename "$k")"
+done
 
 progress 92 "Installing the GRUB boot loader..."
 [ -f "$TARGET/etc/default/grub" ] || cp "$TARGET/usr/share/grub/default/grub" "$TARGET/etc/default/grub"

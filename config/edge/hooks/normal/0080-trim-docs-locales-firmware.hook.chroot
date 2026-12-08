@@ -1,0 +1,41 @@
+#!/bin/sh
+
+set -e
+
+# Keep the edge image small:
+#   - translations: only Indonesian and English
+#   - documentation: only the copyright files
+#   - man pages: only the untranslated (English) and Indonesian ones
+#   - Wi-Fi/Bluetooth firmware from firmware-realtek: the edge variant has
+#     no Wi-Fi or Bluetooth tools; wired Realtek firmware (rtl_nic) stays.
+# The dpkg rules make later package installs and upgrades follow the same
+# policy (on the installed system too); the find commands below remove what
+# the packages already installed.
+
+cat > /etc/dpkg/dpkg.cfg.d/01-blankon-edge-minimal <<'RULES'
+# BlankOn Edge: do not install these files. Delete this file to get them
+# back on the next install or upgrade of a package.
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/locale.alias
+path-include=/usr/share/locale/id/*
+path-include=/usr/share/locale/en/*
+path-include=/usr/share/locale/en_*/*
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*/*
+path-include=/usr/share/man/man*/*
+path-include=/usr/share/man/id/*
+path-exclude=/usr/lib/firmware/rtw88/*
+path-exclude=/usr/lib/firmware/rtw89/*
+path-exclude=/usr/lib/firmware/rtlwifi/*
+path-exclude=/usr/lib/firmware/rtl_bt/*
+RULES
+
+find /usr/share/locale -mindepth 1 -maxdepth 1 -type d \
+	! -name id ! -name en ! -name 'en_*' -exec rm -rf {} +
+find /usr/share/doc -mindepth 1 ! -type d ! -name copyright -delete
+find /usr/share/doc -mindepth 1 -type d -empty -delete
+find /usr/share/man -mindepth 1 -maxdepth 1 -type d \
+	! -name 'man*' ! -name id -exec rm -rf {} +
+rm -rf /usr/lib/firmware/rtw88 /usr/lib/firmware/rtw89 \
+	/usr/lib/firmware/rtlwifi /usr/lib/firmware/rtl_bt
