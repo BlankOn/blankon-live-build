@@ -44,7 +44,7 @@ lb config noauto \
   --image-name "blankon-live-image-$VARIANT" \
   --binary-image iso-hybrid \
   --binary-filesystem fat32 \
-  --bootappend-live "boot=live components quiet username=blankon hostname=blankon user-fullname=BlankOn" \
+  --bootappend-live "boot=live components quiet loglevel=3 username=blankon hostname=blankon user-fullname=BlankOn" \
   --bootappend-live-failsafe "boot=live components memtest noapic noapm nodma nomce nolapic nomodeset nosmp nosplash vga=788" \
   --bootloaders "syslinux grub-efi" \
   --checksums sha256 \
