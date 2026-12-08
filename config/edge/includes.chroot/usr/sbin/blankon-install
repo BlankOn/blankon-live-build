@@ -3,7 +3,8 @@
 #
 # Copies the live root filesystem (squashfs) to a fresh GPT disk, removes
 # the live-only packages, creates a user and installs GRUB for both UEFI and
-# legacy BIOS, so the disk boots either way.
+# legacy BIOS, so the disk boots either way. The root filesystem is btrfs
+# with an @ subvolume for / and @home for /home.
 #
 # Interactive by default; every question can be answered with an option for
 # unattended installs. Run with --help for usage.
@@ -11,11 +12,12 @@ set -euo pipefail
 
 SQUASHFS=${SQUASHFS:-/run/live/medium/live/filesystem.squashfs}
 TARGET=/mnt/blankon-target
-ROOT_OPTS="defaults,noatime,compress=zstd:1"
+BTRFS_OPTS="defaults,noatime,compress=zstd:1"
+DEFAULT_TIMEZONE=Asia/Jakarta
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
 USER_GROUPS="sudo,adm,audio,video,plugdev,netdev,users"
 
-DISK="" HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE="" ASSUME_YES=0
+DISK="" HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE="" ASSUME_YES=0 SSH=1
 
 usage() {
 	cat <<EOF
@@ -28,12 +30,15 @@ Installs this live system to a disk. ALL DATA ON THE DISK IS ERASED.
   --user NAME          login name of the first user (member of sudo)
   --fullname TEXT      full name of the first user
   --password TEXT      password of the first user (prefer the prompt)
-  --timezone ZONE      e.g. Asia/Jakarta (default: keep UTC)
+  --timezone ZONE      e.g. Asia/Jakarta, UTC (asked if not given;
+                       with --yes the default is $DEFAULT_TIMEZONE)
+  --no-ssh             do not enable the SSH server on the installed system
   --yes                do not ask for confirmation before erasing the disk
   -h, --help           show this help
 
 Layout (GPT): 1 MiB BIOS boot, 512 MiB EFI system (FAT32), and the rest of
-the disk as a single btrfs filesystem for / (zstd compression, noatime).
+the disk as a single btrfs filesystem (zstd compression, noatime) with
+subvolumes @ (mounted at /) and @home (mounted at /home).
 EOF
 }
 
@@ -48,6 +53,7 @@ while [ $# -gt 0 ]; do
 		--fullname) FULLNAME=$2; shift ;;
 		--password) PASSWORD=$2; shift ;;
 		--timezone) TIMEZONE=$2; shift ;;
+		--no-ssh) SSH=0 ;;
 		--yes) ASSUME_YES=1 ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
@@ -105,9 +111,27 @@ while [ -z "$PASSWORD" ]; do
 	if [ "$PASSWORD" != "$again" ]; then echo "Passwords do not match."; PASSWORD=""; fi
 done
 
-if [ -n "$TIMEZONE" ] && [ ! -e "/usr/share/zoneinfo/$TIMEZONE" ]; then
-	die "unknown timezone: $TIMEZONE"
+valid_timezone() {
+	[[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$1" ]
+}
+if [ -z "$TIMEZONE" ] && [ "$ASSUME_YES" -ne 1 ]; then
+	echo "Timezone: Region/City, e.g. Asia/Jakarta, Asia/Makassar, Asia/Jayapura, UTC."
+	echo "Type '?' to list them all."
+	while :; do
+		ask TIMEZONE "Timezone" "$DEFAULT_TIMEZONE"
+		if [ "$TIMEZONE" = "?" ]; then
+			(cd /usr/share/zoneinfo && find . -type f -path './[A-Z]*' ! -name '*.tab' \
+				! -path './posix/*' ! -path './right/*' | sed 's|^\./||' | sort | column -c "${COLUMNS:-80}") | less -F
+		elif valid_timezone "$TIMEZONE"; then
+			break
+		else
+			echo "Unknown timezone: $TIMEZONE"
+		fi
+		TIMEZONE=""
+	done
 fi
+TIMEZONE=${TIMEZONE:-$DEFAULT_TIMEZONE}
+valid_timezone "$TIMEZONE" || die "unknown timezone: $TIMEZONE"
 
 if [ -d /sys/firmware/efi ]; then BOOTED=uefi; else BOOTED=bios; fi
 
@@ -116,7 +140,8 @@ cat <<EOF
   Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs))
   Hostname:  $HOSTNAME_NEW
   User:      $USERNAME ($FULLNAME)
-  Timezone:  ${TIMEZONE:-UTC}
+  Timezone:  $TIMEZONE
+  SSH:       $([ "$SSH" -eq 1 ] && echo "server enabled" || echo "server disabled")
   Booted in: $BOOTED mode (GRUB is installed for both UEFI and BIOS)
 
 EOF
@@ -134,7 +159,7 @@ part() {  # part N -> partition device of $DISK
 
 cleanup() {
 	set +e
-	for m in sys/firmware/efi/efivars sys proc dev/pts dev run boot/efi ""; do
+	for m in sys/firmware/efi/efivars sys proc dev/pts dev run boot/efi home ""; do
 		mountpoint -q "$TARGET/$m" && umount -l "$TARGET/$m"
 	done
 }
@@ -171,9 +196,17 @@ wipefs -a -q "$(part 1)" "$ESP" "$ROOT"
 mkfs.vfat -F 32 -n EFI "$ESP" >/dev/null
 mkfs.btrfs -q -f -L blankon "$ROOT"
 
-step "Copying the system (this takes a while)"
+step "Creating btrfs subvolumes @ and @home"
 mkdir -p "$TARGET"
-mount -t btrfs -o "$ROOT_OPTS" "$ROOT" "$TARGET"
+mount -t btrfs -o "$BTRFS_OPTS" "$ROOT" "$TARGET"
+btrfs -q subvolume create "$TARGET/@"
+btrfs -q subvolume create "$TARGET/@home"
+umount "$TARGET"
+mount -t btrfs -o "$BTRFS_OPTS,subvol=@" "$ROOT" "$TARGET"
+mkdir -p "$TARGET/home"
+mount -t btrfs -o "$BTRFS_OPTS,subvol=@home" "$ROOT" "$TARGET/home"
+
+step "Copying the system (this takes a while)"
 unsquashfs -f -d "$TARGET" "$SQUASHFS"
 mkdir -p "$TARGET/boot/efi"
 mount "$ESP" "$TARGET/boot/efi"
@@ -188,7 +221,8 @@ ROOT_UUID=$(blkid -p -s UUID -o value "$ROOT") ESP_UUID=$(blkid -p -s UUID -o va
 [ -n "$ROOT_UUID" ] && [ -n "$ESP_UUID" ] || die "could not read filesystem UUIDs of $ROOT / $ESP"
 cat > "$TARGET/etc/fstab" <<EOF
 # <file system>                           <mount point> <type> <options>          <dump> <pass>
-UUID=$ROOT_UUID /             btrfs  $ROOT_OPTS  0      0
+UUID=$ROOT_UUID /             btrfs  $BTRFS_OPTS,subvol=@      0  0
+UUID=$ROOT_UUID /home         btrfs  $BTRFS_OPTS,subvol=@home  0  0
 UUID=$ESP_UUID                            /boot/efi     vfat   umask=0077         0      1
 EOF
 echo "$HOSTNAME_NEW" > "$TARGET/etc/hostname"
@@ -200,10 +234,8 @@ cat > "$TARGET/etc/hosts" <<EOF
 ff02::1	ip6-allnodes
 ff02::2	ip6-allrouters
 EOF
-if [ -n "$TIMEZONE" ]; then
-	ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$TARGET/etc/localtime"
-	echo "$TIMEZONE" > "$TARGET/etc/timezone"
-fi
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$TARGET/etc/localtime"
+echo "$TIMEZONE" > "$TARGET/etc/timezone"
 rm -f "$TARGET/etc/machine-id" "$TARGET/var/lib/dbus/machine-id"
 in_target systemd-machine-id-setup >/dev/null
 rm -f "$TARGET/etc/profile.d/blankon-install-hint.sh"
@@ -215,6 +247,18 @@ for p in $LIVE_PACKAGES; do
 done
 # shellcheck disable=SC2086
 [ -z "$installed" ] || in_target apt-get purge -y -q $installed >/dev/null
+
+step "Setting up the SSH server"
+# Host keys must be unique to this installation.
+rm -f "$TARGET"/etc/ssh/ssh_host_*
+if [ -x "$TARGET/usr/sbin/sshd" ]; then
+	in_target ssh-keygen -A >/dev/null
+	if [ "$SSH" -eq 1 ]; then
+		in_target systemctl enable ssh.service >/dev/null 2>&1
+	else
+		in_target systemctl disable ssh.service >/dev/null 2>&1
+	fi
+fi
 
 step "Creating user $USERNAME"
 in_target useradd -m -s /bin/bash -c "$FULLNAME" -G "$USER_GROUPS" "$USERNAME" 2>/dev/null \
