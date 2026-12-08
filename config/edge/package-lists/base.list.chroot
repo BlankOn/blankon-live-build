@@ -20,7 +20,6 @@ fdisk
 btrfs-progs
 openssh-server
 whiptail
-xfsprogs
 e2fsprogs
 parted
 gdisk

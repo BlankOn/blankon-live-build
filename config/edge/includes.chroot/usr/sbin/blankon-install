@@ -10,8 +10,8 @@
 #   manual  use partitions made beforehand (cfdisk, fdisk, parted, gdisk): pick
 #           / (formatted), the EFI system partition, and optionally a
 #           separate /home (formatted or kept) and swap.
-# The root filesystem is btrfs (default, with @ and @home subvolumes), ext4
-# or XFS.
+# The root filesystem is btrfs (default, with @ and @home subvolumes) or
+# ext4.
 #
 # On a terminal it shows whiptail (newt) dialogs in the style of the Debian
 # installer; --text uses plain prompts instead. Every question can also be
@@ -22,7 +22,7 @@ SQUASHFS=${SQUASHFS:-/run/live/medium/live/filesystem.squashfs}
 TARGET=/mnt/blankon-target
 LOG=/var/log/blankon-install.log
 BTRFS_OPTS="defaults,noatime,compress=zstd:1"
-FILESYSTEMS="btrfs ext4 xfs"
+FILESYSTEMS="btrfs ext4"
 DEFAULT_FS=btrfs
 DEFAULT_TIMEZONE=Asia/Jakarta
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
@@ -56,7 +56,7 @@ Manual partitioning (partitions made beforehand, e.g. with cfdisk):
   --swap PART            partition to format as swap (default: none)
 
 Both:
-  --filesystem FS        filesystem for /: btrfs (default), ext4 or xfs
+  --filesystem FS        filesystem for /: btrfs (default) or ext4
   --hostname NAME        hostname (default: blankon)
   --user NAME            login name of the first user (member of sudo)
   --fullname TEXT        full name of the first user
@@ -170,13 +170,12 @@ valid_timezone() {
 }
 valid_fs() { case " $FILESYSTEMS " in *" $1 "*) return 0 ;; esac; return 1; }
 # Filesystems a kept /home may already have.
-keepable_fs() { case $1 in btrfs|ext4|ext3|ext2|xfs) return 0 ;; esac; return 1; }
+keepable_fs() { case $1 in btrfs|ext4|ext3|ext2) return 0 ;; esac; return 1; }
 
 fs_title() {
 	case $1 in
 		btrfs) echo "btrfs (subvolumes @ and @home, zstd compression)" ;;
 		ext4) echo "ext4" ;;
-		xfs) echo "XFS" ;;
 		*) echo "$1" ;;
 	esac
 }
@@ -363,10 +362,9 @@ tui_choose_disk() {  # tui_choose_disk VAR TITLE TEXT -> 1 on Back
 
 tui_filesystem() {  # tui_filesystem VAR TEXT DEFAULT -> 1 on Back
 	local value
-	value=$(wt --title "Partition disks" --cancel-button "Back" --notags --default-item "$3" --menu "$2" 16 76 3 \
+	value=$(wt --title "Partition disks" --cancel-button "Back" --notags --default-item "$3" --menu "$2" 14 76 2 \
 		btrfs "btrfs: subvolumes @ and @home, zstd compression (default)" \
-		ext4 "ext4: the classic Linux filesystem" \
-		xfs "XFS: journaling filesystem for large files") || return 1
+		ext4 "ext4: the classic Linux filesystem") || return 1
 	printf -v "$1" '%s' "$value"
 }
 
@@ -782,7 +780,6 @@ make_fs() {  # make_fs PART FS LABEL
 	case $2 in
 		btrfs) mkfs.btrfs -q -f -L "$3" "$1" ;;
 		ext4) mkfs.ext4 -q -F -L "$3" "$1" ;;
-		xfs) mkfs.xfs -q -f -L "$3" "$1" ;;
 		vfat) mkfs.vfat -F 32 -n EFI "$1" >/dev/null ;;
 		swap) mkswap -L swap "$1" >/dev/null ;;
 		*) die "cannot format $1 as $2" ;;
@@ -793,7 +790,6 @@ fs_opts() {
 	case $1 in
 		btrfs) echo "$BTRFS_OPTS" ;;
 		ext4|ext3|ext2) echo "defaults,noatime,errors=remount-ro" ;;
-		xfs) echo "defaults,noatime" ;;
 		*) echo defaults ;;
 	esac
 }
