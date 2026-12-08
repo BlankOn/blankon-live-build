@@ -27,6 +27,7 @@ DEFAULT_FS=btrfs
 DEFAULT_TIMEZONE=Asia/Jakarta
 DEFAULT_HOSTNAME=blankon-edge
 DEFAULT_USERNAME=user
+DEFAULT_KEYBOARD=us
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
 USER_GROUPS="sudo,adm,audio,video,plugdev,netdev,users"
 BACKTITLE="BlankOn Edge Installer"
@@ -36,6 +37,7 @@ MODE="" DISK="" FS=""
 ROOT_PART="" EFI_PART="" HOME_PART="" SWAP_PART="" FORMAT_EFI=0 FORMAT_HOME=0 HOME_FS=""
 HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE=""
 ASSUME_YES=0 SSH="" FORCE_TEXT=0 BOOTLOADER="" INSTALL_EFI=1
+KEYBOARD="" KBD_LAYOUT="" KBD_VARIANT=""
 
 usage() {
 	cat <<EOF
@@ -64,6 +66,9 @@ Both:
   --fullname TEXT        full name of the first user
   --password TEXT        password of the first user (prefer the prompt)
   --timezone ZONE        e.g. Asia/Jakarta, UTC (default: $DEFAULT_TIMEZONE)
+  --keyboard LAYOUT[:VARIANT]
+                         keyboard layout, e.g. us, id, de, us:intl,
+                         us:dvorak (default: $DEFAULT_KEYBOARD)
   --ssh / --no-ssh       enable or disable the SSH server (default: enabled)
   --bootloader WHERE     where to install GRUB: a disk (its master boot record,
                          plus the EFI system partition if there is one),
@@ -98,6 +103,7 @@ while [ $# -gt 0 ]; do
 		--fullname) FULLNAME=$2; shift ;;
 		--password) PASSWORD=$2; shift ;;
 		--timezone) TIMEZONE=$2; shift ;;
+		--keyboard) KEYBOARD=$2; shift ;;
 		--ssh) SSH=1 ;;
 		--no-ssh) SSH=0 ;;
 		--bootloader) BOOTLOADER=$2; shift ;;
@@ -298,6 +304,54 @@ ask() {  # ask VAR "Prompt" DEFAULT
 	printf -v "$1" '%s' "${reply:-$3}"
 }
 
+# Keyboard layouts and variants from xkeyboard-config: "NAME<TAB>DESCRIPTION".
+xkb_rules() {
+	local f
+	for f in /usr/share/xkeyboard-config-2/rules/base.lst /usr/share/X11/xkb/rules/base.lst; do
+		[ -f "$f" ] && { echo "$f"; return 0; }
+	done
+	return 1
+}
+kbd_layouts() {
+	awk '/^! layout/ { s = 1; next } /^!/ { s = 0 }
+		s && NF { n = $1; $1 = ""; sub(/^ +/, ""); print n "\t" $0 }' "$(xkb_rules)"
+}
+kbd_variants() {  # kbd_variants LAYOUT
+	awk -v l="$1:" '/^! variant/ { s = 1; next } /^!/ { s = 0 }
+		s && $2 == l { n = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print n "\t" $0 }' "$(xkb_rules)"
+}
+kbd_desc() {  # kbd_desc LAYOUT [VARIANT]
+	if [ -n "${2:-}" ]; then
+		kbd_variants "$1" | awk -F '\t' -v v="$2" '$1 == v { print $2; exit }'
+	else
+		kbd_layouts | awk -F '\t' -v l="$1" '$1 == l { print $2; exit }'
+	fi
+}
+valid_keyboard() {  # valid_keyboard LAYOUT [VARIANT]
+	[[ "$1" =~ ^[a-z0-9_-]+$ ]] && [[ "${2:-}" =~ ^[A-Za-z0-9_-]*$ ]] && [ -n "$(kbd_desc "$1")" ] \
+		&& { [ -z "${2:-}" ] || [ -n "$(kbd_desc "$1" "$2")" ]; }
+}
+# Sets XKBLAYOUT/XKBVARIANT in a keyboard(5) file.
+write_keyboard() {  # write_keyboard FILE
+	local f=$1 k v
+	[ -f "$f" ] || printf 'XKBMODEL="pc105"\nXKBLAYOUT=""\nXKBVARIANT=""\nXKBOPTIONS=""\n\nBACKSPACE="guess"\n' > "$f"
+	for k in XKBLAYOUT XKBVARIANT; do
+		if [ "$k" = XKBLAYOUT ]; then v=$KBD_LAYOUT; else v=$KBD_VARIANT; fi
+		if grep -q "^$k=" "$f"; then
+			sed -i "s/^$k=.*/$k=\"$v\"/" "$f"
+		else
+			echo "$k=\"$v\"" >> "$f"
+		fi
+	done
+}
+# Use the chosen layout in the live session too (the password is typed next).
+apply_live_keyboard() {
+	write_keyboard /etc/default/keyboard
+	case $(tty 2>/dev/null) in
+		/dev/tty[0-9]*) setupcon -k --force >/dev/null 2>&1 || true ;;
+	esac
+}
+
 text_questions() {
 	if [ -z "$MODE" ]; then
 		MODE=guided
@@ -310,6 +364,13 @@ text_questions() {
 	fi
 	if [ -z "$FS" ] && [ "$ASSUME_YES" -ne 1 ]; then
 		ask FS "Filesystem for / ($(echo "$FILESYSTEMS" | sed 's/ /, /g'))" "$DEFAULT_FS"
+	fi
+	if [ -z "$KEYBOARD" ] && [ "$ASSUME_YES" -ne 1 ]; then
+		while :; do
+			ask KEYBOARD "Keyboard layout[:variant], e.g. us, id, de, us:intl" "$DEFAULT_KEYBOARD"
+			valid_keyboard "${KEYBOARD%%:*}" "$( [ "${KEYBOARD#*:}" = "$KEYBOARD" ] || echo "${KEYBOARD#*:}")" && break
+			echo "Unknown keyboard layout: $KEYBOARD"
+		done
 	fi
 	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" "$DEFAULT_HOSTNAME"
 	while [ -z "$USERNAME" ]; do ask USERNAME "Username" "$DEFAULT_USERNAME"; done
@@ -690,8 +751,37 @@ Continue without a boot loader?" 12 70 && return 0
 	done
 }
 
+tui_keyboard() {
+	local items=() name desc layout variant
+	while :; do
+		items=()
+		while IFS=$'\t' read -r name desc; do items+=("$name" "$desc"); done \
+			< <(kbd_layouts | sort -t $'\t' -k 2)
+		if ! layout=$(wt --title "Configure the keyboard" --notags \
+			--default-item "${KBD_LAYOUT:-$DEFAULT_KEYBOARD}" \
+			--menu "Keyboard layout:" 20 70 12 "${items[@]}"); then
+			tui_cancelled; continue
+		fi
+		items=(default "$(kbd_desc "$layout")")
+		while IFS=$'\t' read -r name desc; do items+=("$name" "$desc"); done \
+			< <(kbd_variants "$layout" | sort -t $'\t' -k 2)
+		variant=default
+		if [ ${#items[@]} -gt 2 ]; then
+			[ "$layout" != "$KBD_LAYOUT" ] || variant=${KBD_VARIANT:-default}
+			variant=$(wt --title "Configure the keyboard" --notags --cancel-button "Back" \
+				--default-item "$variant" \
+				--menu "Keyboard variant:" 20 76 12 "${items[@]}") || continue
+		fi
+		[ "$variant" != default ] || variant=""
+		KBD_LAYOUT=$layout KBD_VARIANT=$variant
+		apply_live_keyboard
+		return 0
+	done
+}
+
 tui_questions() {
 	tui_welcome
+	[ -n "$KEYBOARD" ] || tui_keyboard
 	[ -n "$MODE" ] || tui_partitioning
 	[ -n "$HOSTNAME_NEW" ] || tui_hostname
 	tui_user
@@ -749,6 +839,14 @@ valid_hostname "$HOSTNAME_NEW" || die "invalid hostname: $HOSTNAME_NEW"
 valid_username "$USERNAME" || die "invalid username: $USERNAME"
 [ -n "$PASSWORD" ] || die "empty password"
 valid_timezone "$TIMEZONE" || die "unknown timezone: $TIMEZONE"
+if [ -z "$KBD_LAYOUT" ]; then
+	KEYBOARD=${KEYBOARD:-$DEFAULT_KEYBOARD}
+	KBD_LAYOUT=${KEYBOARD%%:*}
+	case $KEYBOARD in *:*) KBD_VARIANT=${KEYBOARD#*:} ;; esac
+fi
+xkb_rules >/dev/null || die "the keyboard layout list (xkeyboard-config) is missing"
+valid_keyboard "$KBD_LAYOUT" "$KBD_VARIANT" || die "unknown keyboard layout: $KBD_LAYOUT${KBD_VARIANT:+:$KBD_VARIANT}"
+KBD_DESC=$(kbd_desc "$KBD_LAYOUT" "$KBD_VARIANT")
 
 if [ "$MODE" = guided ]; then
 	LAYOUT="  Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs)) - ERASED
@@ -778,6 +876,7 @@ SUMMARY="$LAYOUT
   Hostname:  $HOSTNAME_NEW
   User:      $USERNAME ($FULLNAME)
   Timezone:  $TIMEZONE
+  Keyboard:  $KBD_DESC
   SSH:       $([ "$SSH" -eq 1 ] && echo "server enabled" || echo "server disabled")
   GRUB:      $GRUB_DESC"
 
@@ -1004,6 +1103,10 @@ ff02::2	ip6-allrouters
 EOF
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$TARGET/etc/localtime"
 echo "$TIMEZONE" > "$TARGET/etc/timezone"
+write_keyboard "$TARGET/etc/default/keyboard"
+# Refresh console-setup's cached keymap for the new layout.
+in_target setupcon --force --save-only -k >/dev/null 2>&1 \
+	|| echo "warning: setupcon could not cache the keymap; it is built at boot" >&2
 rm -f "$TARGET/etc/machine-id" "$TARGET/var/lib/dbus/machine-id"
 in_target systemd-machine-id-setup >/dev/null
 rm -f "$TARGET/etc/profile.d/blankon-install-hint.sh"
