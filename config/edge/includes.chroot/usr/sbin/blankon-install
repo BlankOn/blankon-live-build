@@ -1,10 +1,17 @@
 #!/bin/bash
-# blankon-install: install the BlankOn edge live system to a disk.
+# blankon-install: install the BlankOn Edge live system to a disk.
 #
-# Copies the live root filesystem (squashfs) to a fresh GPT disk, removes
-# the live-only packages, creates a user and installs GRUB for both UEFI and
-# legacy BIOS, so the disk boots either way. The root filesystem is btrfs
-# with an @ subvolume for / and @home for /home.
+# Copies the live root filesystem (squashfs) to the target, removes the
+# live-only packages, creates a user and installs GRUB.
+#
+# Two ways to partition:
+#   guided  erase a whole disk: GPT with BIOS boot, EFI system partition and
+#           one root filesystem; bootable in UEFI and BIOS mode.
+#   manual  use partitions made beforehand (cfdisk, fdisk, parted, gdisk): pick
+#           / (formatted), the EFI system partition, and optionally a
+#           separate /home (formatted or kept) and swap.
+# The root filesystem is btrfs (default, with @ and @home subvolumes), ext4
+# or XFS.
 #
 # On a terminal it shows whiptail (newt) dialogs in the style of the Debian
 # installer; --text uses plain prompts instead. Every question can also be
@@ -15,37 +22,55 @@ SQUASHFS=${SQUASHFS:-/run/live/medium/live/filesystem.squashfs}
 TARGET=/mnt/blankon-target
 LOG=/var/log/blankon-install.log
 BTRFS_OPTS="defaults,noatime,compress=zstd:1"
+FILESYSTEMS="btrfs ext4 xfs"
+DEFAULT_FS=btrfs
 DEFAULT_TIMEZONE=Asia/Jakarta
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
 USER_GROUPS="sudo,adm,audio,video,plugdev,netdev,users"
 BACKTITLE="BlankOn Edge Installer"
+BIOS_BOOT_GUID=21686148-6449-6e6f-744e-656564454649
 
-DISK="" HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE=""
+MODE="" DISK="" FS=""
+ROOT_PART="" EFI_PART="" HOME_PART="" SWAP_PART="" FORMAT_EFI=0 FORMAT_HOME=0 HOME_FS=""
+HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE=""
 ASSUME_YES=0 SSH="" FORCE_TEXT=0
 
 usage() {
 	cat <<EOF
 Usage: blankon-install [options]
 
-Installs this live system to a disk. ALL DATA ON THE DISK IS ERASED.
+Installs this live system. Run without options for the interactive installer.
 
-  --disk DEVICE        target disk, e.g. /dev/sda, /dev/nvme0n1, /dev/vda
-  --hostname NAME      hostname (default: blankon)
-  --user NAME          login name of the first user (member of sudo)
-  --fullname TEXT      full name of the first user
-  --password TEXT      password of the first user (prefer the prompt)
-  --timezone ZONE      e.g. Asia/Jakarta, UTC (asked if not given;
-                       with --yes the default is $DEFAULT_TIMEZONE)
-  --ssh / --no-ssh     enable or disable the SSH server on the installed
-                       system (asked if not given; default: enabled)
-  --text               plain text prompts instead of the dialog interface
-  --yes                do not ask anything that has a default and do not ask
-                       for confirmation before erasing the disk
-  -h, --help           show this help
+Guided partitioning (ERASES THE WHOLE DISK):
+  --disk DEVICE          target disk, e.g. /dev/sda, /dev/nvme0n1, /dev/vda
 
-Layout (GPT): 1 MiB BIOS boot, 512 MiB EFI system (FAT32), and the rest of
-the disk as a single btrfs filesystem (zstd compression, noatime) with
-subvolumes @ (mounted at /) and @home (mounted at /home).
+Manual partitioning (partitions made beforehand, e.g. with cfdisk):
+  --root PART            partition for /; it is formatted
+  --efi PART             EFI system partition, mounted at /boot/efi
+                         (required when booted in UEFI mode)
+  --format-efi           format the EFI partition as FAT32 (default: keep it,
+                         so other systems' boot loaders survive)
+  --home PART            separate partition for /home (default: none)
+  --format-home          format the /home partition (default: keep its files)
+  --home-filesystem FS   filesystem when formatting /home (default: as /)
+  --swap PART            partition to format as swap (default: none)
+
+Both:
+  --filesystem FS        filesystem for /: btrfs (default), ext4 or xfs
+  --hostname NAME        hostname (default: blankon)
+  --user NAME            login name of the first user (member of sudo)
+  --fullname TEXT        full name of the first user
+  --password TEXT        password of the first user (prefer the prompt)
+  --timezone ZONE        e.g. Asia/Jakarta, UTC (default: $DEFAULT_TIMEZONE)
+  --ssh / --no-ssh       enable or disable the SSH server (default: enabled)
+  --text                 plain text prompts instead of the dialog interface
+  --yes                  do not ask anything that has a default and do not
+                         ask for confirmation before writing to disk
+  -h, --help             show this help
+
+Guided layout (GPT): 1 MiB BIOS boot, 512 MiB EFI system (FAT32), and the
+rest of the disk for /. btrfs gets subvolumes @ (/) and @home (/home), zstd
+compression and noatime.
 
 A log is written to $LOG and copied to the installed system.
 EOF
@@ -54,6 +79,14 @@ EOF
 while [ $# -gt 0 ]; do
 	case $1 in
 		--disk) DISK=$2; shift ;;
+		--root) ROOT_PART=$2; shift ;;
+		--efi) EFI_PART=$2; shift ;;
+		--format-efi) FORMAT_EFI=1 ;;
+		--home) HOME_PART=$2; shift ;;
+		--format-home) FORMAT_HOME=1 ;;
+		--home-filesystem) HOME_FS=$2; shift ;;
+		--swap) SWAP_PART=$2; shift ;;
+		--filesystem) FS=$2; shift ;;
 		--hostname) HOSTNAME_NEW=$2; shift ;;
 		--user) USERNAME=$2; shift ;;
 		--fullname) FULLNAME=$2; shift ;;
@@ -71,6 +104,9 @@ done
 
 [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
 
+if [ -n "$ROOT_PART" ]; then MODE=manual; elif [ -n "$DISK" ]; then MODE=guided; fi
+[ -z "$DISK" ] || [ -z "$ROOT_PART" ] || { echo "blankon-install: use either --disk or --root, not both" >&2; exit 2; }
+
 # Dialogs only on a real terminal, and not for unattended (--yes) runs.
 if [ "$FORCE_TEXT" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ] && [ -t 1 ] \
 	&& command -v whiptail >/dev/null; then
@@ -79,6 +115,7 @@ else
 	TUI=0
 fi
 GAUGE_FD="" GAUGE_PID="" SAVED_PRINTK=""
+if [ -d /sys/firmware/efi ]; then BOOTED=uefi; else BOOTED=bios; fi
 
 # ---------------------------------------------------------------- helpers
 
@@ -87,11 +124,33 @@ wt() { whiptail --backtitle "$BACKTITLE" "$@" 3>&1 1>&2 2>&3; }
 
 die() {
 	if [ "$TUI" -eq 1 ] && [ -z "$GAUGE_FD" ]; then
-		wt --title "Installation aborted" --msgbox "$*" 10 70 || true
+		wt --title "Installation aborted" --msgbox "$*" 12 70 || true
 		clear
 	fi
 	echo "blankon-install: $*" >&2
 	exit 1
+}
+
+# How to come back: printed whenever the user leaves before installing.
+exit_hint() {
+	cat <<EOF
+
+The installer has exited. Nothing was written to disk.
+
+  Partition a disk by hand:   sudo cfdisk /dev/DISK
+                              (or fdisk, parted, gdisk, cgdisk)
+  Start the installer again:  sudo blankon-install
+                              and choose "Manual" to use your partitions.
+
+Disks: $(list_disks | awk '{print $1}' | xargs)
+
+EOF
+}
+
+user_exit() {
+	[ "$TUI" -eq 0 ] || clear
+	exit_hint
+	exit 0
 }
 
 # Progress: a gauge in the dialog interface, "==> text" lines otherwise.
@@ -108,6 +167,18 @@ valid_hostname() { [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; 
 valid_username() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; }
 valid_timezone() {
 	[[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$1" ]
+}
+valid_fs() { case " $FILESYSTEMS " in *" $1 "*) return 0 ;; esac; return 1; }
+# Filesystems a kept /home may already have.
+keepable_fs() { case $1 in btrfs|ext4|ext3|ext2|xfs) return 0 ;; esac; return 1; }
+
+fs_title() {
+	case $1 in
+		btrfs) echo "btrfs (subvolumes @ and @home, zstd compression)" ;;
+		ext4) echo "ext4" ;;
+		xfs) echo "XFS" ;;
+		*) echo "$1" ;;
+	esac
 }
 
 # Disk that holds the live medium, so it is never offered as a target.
@@ -127,6 +198,71 @@ list_disks() {
 		}' | tr -s " "
 }
 
+# Partitions usable in manual mode: on an installable disk, writable, and
+# not mounted (active swap is fine: it is switched off before formatting).
+list_parts() {
+	local disks name type ro pk mnt
+	disks=" $(list_disks | awk '{print $1}' | xargs) "
+	lsblk -rpno NAME,TYPE,RO,PKNAME,MOUNTPOINT | while read -r name type ro pk mnt; do
+		[ "$type" = part ] && [ "$ro" = 0 ] || continue
+		case $disks in *" $pk "*) ;; *) continue ;; esac
+		[ -z "$mnt" ] || [ "$mnt" = "[SWAP]" ] || continue
+		echo "$name"
+	done
+}
+
+part_fstype() { blkid -p -s TYPE -o value "$1" 2>/dev/null || true; }
+part_desc() {
+	local d
+	d=$(lsblk -dno SIZE,FSTYPE,LABEL,PARTTYPENAME "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //')
+	echo "${d:-partition}"
+}
+part_disk() { echo "/dev/$(lsblk -no PKNAME "$1" | head -n1)"; }
+is_esp_type() { lsblk -dno PARTTYPE "$1" 2>/dev/null | grep -qi '^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$\|^0xef$'; }
+
+# Where GRUB for BIOS can go in manual mode: an MBR disk, or a GPT disk
+# with a BIOS boot partition. Empty: BIOS booting is not possible.
+bios_target_for() {  # bios_target_for DISK
+	local pt
+	pt=$(blkid -p -s PTTYPE -o value "$1" 2>/dev/null || true)
+	if [ "$pt" = dos ]; then
+		echo "$1"
+	elif [ "$pt" = gpt ] && lsblk -lno PARTTYPE "$1" | grep -qi "^$BIOS_BOOT_GUID$"; then
+		echo "$1"
+	fi
+}
+
+# Checks the manual layout; prints the problem and fails if it is unusable.
+check_manual() {
+	local parts p all
+	parts=" $(list_parts | xargs) "
+	all=""
+	for p in "$ROOT_PART" "$EFI_PART" "$HOME_PART" "$SWAP_PART"; do
+		[ -n "$p" ] || continue
+		case $parts in *" $p "*) ;; *) echo "$p is not a usable partition (not found, mounted, or on the live medium)."; return 1 ;; esac
+		case " $all " in *" $p "*) echo "$p is selected for more than one purpose."; return 1 ;; esac
+		all="$all $p"
+	done
+	if [ "$BOOTED" = uefi ] && [ -z "$EFI_PART" ]; then
+		echo "This computer was started in UEFI mode, so an EFI system partition is required (FAT32, at least 100 MB; partition type \"EFI System\")."
+		return 1
+	fi
+	if [ -n "$EFI_PART" ] && [ "$FORMAT_EFI" -eq 0 ] && [ "$(part_fstype "$EFI_PART")" != vfat ]; then
+		echo "$EFI_PART has no FAT filesystem: format it, or choose another EFI system partition."
+		return 1
+	fi
+	if [ -n "$HOME_PART" ] && [ "$FORMAT_HOME" -eq 0 ] && ! keepable_fs "$(part_fstype "$HOME_PART")"; then
+		echo "$HOME_PART has no usable filesystem to keep (found: \"$(part_fstype "$HOME_PART")\"): format it instead."
+		return 1
+	fi
+	BIOS_TARGET=$(bios_target_for "$(part_disk "$ROOT_PART")")
+	if [ "$BOOTED" = bios ] && [ -z "$BIOS_TARGET" ]; then
+		echo "This computer was started in BIOS mode, but GRUB cannot be installed for BIOS on $(part_disk "$ROOT_PART"): it is a GPT disk without a BIOS boot partition. Create a 1 MiB partition of type \"BIOS boot\" (cfdisk: type \"BIOS boot\"; gdisk: EF02), or use an MBR (dos) partition table."
+		return 1
+	fi
+	return 0
+}
+
 # ------------------------------------------------------------ text prompts
 
 ask() {  # ask VAR "Prompt" DEFAULT
@@ -136,10 +272,17 @@ ask() {  # ask VAR "Prompt" DEFAULT
 }
 
 text_questions() {
-	if [ -z "$DISK" ]; then
+	if [ -z "$MODE" ]; then
+		MODE=guided
+		echo "Guided installation: the selected disk is erased. To use your own"
+		echo "partitions, exit (Ctrl+C), partition with cfdisk, and run"
+		echo "blankon-install --root PART [--efi PART] ... (see --help)."
 		echo "Disks:"
 		list_disks | sed 's/^/  /'
 		ask DISK "Install to disk" "$(list_disks | awk 'NR==1{print $1}')"
+	fi
+	if [ -z "$FS" ] && [ "$ASSUME_YES" -ne 1 ]; then
+		ask FS "Filesystem for / ($(echo "$FILESYSTEMS" | sed 's/ /, /g'))" "$DEFAULT_FS"
 	fi
 	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" blankon
 	while [ -z "$USERNAME" ]; do ask USERNAME "Username" ""; done
@@ -176,13 +319,17 @@ text_questions() {
 # ------------------------------------------------------- dialog interface
 
 tui_cancelled() {
-	if wt --title "Abort installation" --defaultno --yesno \
-		"Do you want to abort the installation?\n\nNothing has been written to any disk yet." 10 60; then
-		clear; echo "blankon-install: aborted" >&2; exit 1
+	if wt --title "Exit the installer" --defaultno --yesno \
+"Do you want to exit the installer?
+
+Nothing has been written to any disk yet. You can start it again with:
+
+  sudo blankon-install" 13 60; then
+		user_exit
 	fi
 }
 
-tui_error() { wt --title "$1" --msgbox "$2" 10 64 || true; }
+tui_error() { wt --title "$1" --msgbox "$2" 14 70 || true; }
 
 tui_input() {  # tui_input VAR TITLE TEXT DEFAULT [password]
 	local box=--inputbox value
@@ -192,32 +339,205 @@ tui_input() {  # tui_input VAR TITLE TEXT DEFAULT [password]
 }
 
 tui_welcome() {
-	wt --title "Welcome" --yes-button "Continue" --no-button "Cancel" --yesno \
+	wt --title "Welcome" --yes-button "Continue" --no-button "Exit" --yesno \
 "Welcome to the BlankOn Edge installer.
 
-This copies the running system to a disk. You will be asked for a disk, \
-a hostname, the first user and the time zone; nothing is written until you \
-confirm at the end.
+This copies the running system to your disk. You will choose how to \
+partition, a filesystem, a hostname, the first user and the time zone; \
+nothing is written until you confirm at the end.
 
-The selected disk is erased completely and used for BlankOn alone \
-(btrfs with @ and @home subvolumes, bootable in UEFI and BIOS mode)." 17 70 \
-	|| tui_cancelled
+Choose Exit to use the live system instead, for example to partition \
+disks yourself with cfdisk. Run \"sudo blankon-install\" to come back." 18 70 \
+	|| user_exit
 }
 
-tui_disk() {
-	local items=() name rest
+tui_choose_disk() {  # tui_choose_disk VAR TITLE TEXT -> 1 on Back
+	local items=() name rest value
 	while read -r name rest; do
 		items+=("$name" "${rest:-disk}")
 	done < <(list_disks)
-	[ ${#items[@]} -gt 0 ] || die "No installable disk was found. Attach a disk and run blankon-install again."
-	while :; do
-		if DISK=$(wt --title "Partition disks" --menu \
-"Select the disk to install BlankOn on.
+	[ ${#items[@]} -gt 0 ] || die "No installable disk was found. Attach a disk and run \"sudo blankon-install\" again."
+	value=$(wt --title "$2" --cancel-button "Back" --menu "$3" 18 70 6 "${items[@]}") || return 1
+	printf -v "$1" '%s' "$value"
+}
 
-ALL DATA ON THE SELECTED DISK WILL BE ERASED." 18 70 6 "${items[@]}"); then
-			return
+tui_filesystem() {  # tui_filesystem VAR TEXT DEFAULT -> 1 on Back
+	local value
+	value=$(wt --title "Partition disks" --cancel-button "Back" --notags --default-item "$3" --menu "$2" 16 76 3 \
+		btrfs "btrfs: subvolumes @ and @home, zstd compression (default)" \
+		ext4 "ext4: the classic Linux filesystem" \
+		xfs "XFS: journaling filesystem for large files") || return 1
+	printf -v "$1" '%s' "$value"
+}
+
+# Partitioning tools offered from the installer: name, description, hint
+# shown before it starts. Only those installed are listed.
+PART_TOOLS=(
+	cfdisk "cfdisk: full-screen editor (easiest)"
+	"Create partitions, set their Type, then Write and Quit."
+	fdisk "fdisk: classic command prompt"
+	"n = new partition, t = type, p = print, w = write and quit, m = help."
+	parted "parted: GNU Parted command prompt (can also resize)"
+	"Example: mkpart root ext4 1GiB 30GiB ; print ; quit. Changes apply at once."
+	cgdisk "cgdisk: full-screen editor for GPT disks"
+	"New, Type (EF00 = EFI, EF02 = BIOS boot, 8300 = Linux), then Write and Quit."
+	gdisk "gdisk: GPT command prompt (can convert MBR to GPT)"
+	"n = new, t = type, p = print, w = write and quit, ? = help."
+)
+
+tui_edit_partitions() {
+	local d tool items=() i hint=""
+	for ((i = 0; i < ${#PART_TOOLS[@]}; i += 3)); do
+		command -v "${PART_TOOLS[i]}" >/dev/null && items+=("${PART_TOOLS[i]}" "${PART_TOOLS[i+1]}")
+	done
+	tool=$(wt --title "Edit partitions" --cancel-button "Back" --notags --menu \
+"Choose a partitioning tool. You come back here when you quit it; then \
+choose \"Manual\" to use the partitions." 16 76 5 "${items[@]}") || return 0
+	for ((i = 0; i < ${#PART_TOOLS[@]}; i += 3)); do
+		[ "${PART_TOOLS[i]}" != "$tool" ] || hint=${PART_TOOLS[i+2]}
+	done
+	tui_choose_disk d "Edit partitions" \
+"Select the disk to edit with $tool.
+
+$hint" || return 0
+	clear
+	echo "Starting $tool $d. $hint"
+	echo
+	"$tool" "$d" || true
+	udevadm settle || true
+}
+
+# Builds whiptail menu items of partitions not chosen yet; $1 = text for a
+# leading "none" entry, if the choice is optional.
+part_items() {
+	local p
+	ITEMS=()
+	[ -z "${1:-}" ] || ITEMS+=(none "$1")
+	for p in $(list_parts); do
+		case " $ROOT_PART $EFI_PART $HOME_PART $SWAP_PART " in *" $p "*) continue ;; esac
+		# BIOS boot partitions belong to GRUB; never offer them.
+		lsblk -dno PARTTYPE "$p" 2>/dev/null | grep -qi "^$BIOS_BOOT_GUID$" && continue
+		ITEMS+=("$p" "$(part_desc "$p")")
+	done
+}
+
+tui_manual() {  # -> 1 on Back from the first question
+	local value fst esp_default="" p msg efi_none
+	ROOT_PART="" EFI_PART="" HOME_PART="" SWAP_PART="" FORMAT_EFI=0 FORMAT_HOME=0 HOME_FS=""
+
+	part_items ""
+	value=$(wt --title "Manual partitioning" --cancel-button "Back" --menu \
+"Select the partition for / (the root filesystem).
+
+IT WILL BE FORMATTED. Partitions on the live medium and mounted partitions \
+are not listed." 20 76 8 "${ITEMS[@]}") || return 1
+	ROOT_PART=$value
+	tui_filesystem FS "Filesystem for / on $ROOT_PART:" "${FS:-$DEFAULT_FS}" || return 1
+
+	part_items ""
+	for p in "${ITEMS[@]}"; do
+		if [ -b "$p" ] && is_esp_type "$p"; then esp_default=$p; break; fi
+	done
+	if [ "$BOOTED" = uefi ]; then
+		msg="Select the EFI system partition (mounted at /boot/efi). It is required: this computer was started in UEFI mode."
+		efi_none=""
+	else
+		msg="Select the EFI system partition (mounted at /boot/efi), or none. It is only needed to boot in UEFI mode; GRUB for BIOS is installed if the disk allows it."
+		efi_none="No EFI system partition"
+	fi
+	part_items "$efi_none"
+	[ ${#ITEMS[@]} -gt 0 ] || { tui_error "No partition left" "There is no partition left for the EFI system partition."; ROOT_PART=""; return 0; }
+	value=$(wt --title "Manual partitioning" --cancel-button "Back" ${esp_default:+--default-item "$esp_default"} \
+		--menu "$msg" 20 76 8 "${ITEMS[@]}") || { ROOT_PART=""; return 0; }
+	if [ "$value" != none ]; then
+		EFI_PART=$value
+		fst=$(part_fstype "$EFI_PART")
+		if [ "$fst" = vfat ]; then
+			wt --title "EFI system partition" --defaultno --yesno \
+"$EFI_PART already has a FAT filesystem.
+
+Format it? Choose No to keep the boot loaders of other systems on it \
+(for example Windows); GRUB is added next to them." 13 70 && FORMAT_EFI=1
+		else
+			wt --title "EFI system partition" --yesno \
+"$EFI_PART has no FAT filesystem${fst:+ (found: $fst)}. It must be formatted as FAT32.
+
+Format it?" 12 70 || { ROOT_PART=""; return 0; }
+			FORMAT_EFI=1
 		fi
-		tui_cancelled
+	fi
+
+	part_items "No separate /home (keep it on /)"
+	value=$(wt --title "Manual partitioning" --cancel-button "Back" --menu \
+"Select a partition for /home, or none." 20 76 8 "${ITEMS[@]}") || { ROOT_PART=""; return 0; }
+	if [ "$value" != none ]; then
+		HOME_PART=$value
+		fst=$(part_fstype "$HOME_PART")
+		if keepable_fs "$fst"; then
+			if wt --title "/home partition" --defaultno --yes-button "Format" --no-button "Keep files" --yesno \
+"$HOME_PART has a $fst filesystem.
+
+Keep the files on it, or format it (ALL FILES ON IT ARE LOST)?" 12 70; then
+				FORMAT_HOME=1
+			fi
+		else
+			wt --title "/home partition" --yesno \
+"$HOME_PART has no usable filesystem${fst:+ (found: $fst)}. It must be formatted.
+
+Format it?" 12 70 || { ROOT_PART=""; return 0; }
+			FORMAT_HOME=1
+		fi
+		if [ "$FORMAT_HOME" -eq 1 ]; then
+			tui_filesystem HOME_FS "Filesystem for /home on $HOME_PART:" "$FS" || { ROOT_PART=""; return 0; }
+		fi
+	fi
+
+	part_items "No swap partition (zram swap is used)"
+	value=$(wt --title "Manual partitioning" --cancel-button "Back" --menu \
+"Select a partition to use as swap, or none. It will be formatted as swap." \
+		20 76 8 "${ITEMS[@]}") || { ROOT_PART=""; return 0; }
+	[ "$value" = none ] || SWAP_PART=$value
+
+	if ! msg=$(check_manual); then
+		tui_error "Partitioning problem" "$msg"
+		ROOT_PART=""
+		return 0
+	fi
+}
+
+tui_partitioning() {
+	local choice
+	while :; do
+		if ! choice=$(wt --title "Partition disks" --notags --menu \
+"How do you want to partition?
+
+Guided erases a whole disk. Manual uses partitions you created before, \
+for example with cfdisk or parted; you can start those from here too." 18 76 4 \
+			guided "Guided - use entire disk" \
+			manual "Manual - use existing partitions" \
+			edit "Edit partitions (cfdisk, fdisk, parted, gdisk)" \
+			exit "Exit to a shell"); then
+			tui_cancelled; continue
+		fi
+		case $choice in
+			guided)
+				tui_choose_disk DISK "Partition disks" \
+"Select the disk to install BlankOn Edge on.
+
+ALL DATA ON THE SELECTED DISK WILL BE ERASED." || continue
+				tui_filesystem FS "Filesystem for / (the rest of $DISK):" "${FS:-$DEFAULT_FS}" || continue
+				MODE=guided; return ;;
+			manual)
+				if [ -z "$(list_parts)" ]; then
+					tui_error "No partitions" "No usable partition was found. Create partitions first: choose \"Edit partitions\"."
+					continue
+				fi
+				tui_manual || continue
+				[ -n "$ROOT_PART" ] || continue
+				MODE=manual; return ;;
+			edit) tui_edit_partitions ;;
+			exit) user_exit ;;
+		esac
 	done
 }
 
@@ -314,7 +634,7 @@ New host keys are generated for this installation." 12 70 || rc=$?
 
 tui_questions() {
 	tui_welcome
-	[ -n "$DISK" ] || tui_disk
+	[ -n "$MODE" ] || tui_partitioning
 	[ -n "$HOSTNAME_NEW" ] || tui_hostname
 	tui_user
 	[ -n "$TIMEZONE" ] || tui_timezone
@@ -327,44 +647,80 @@ tui_questions() {
 
 if [ "$TUI" -eq 1 ]; then tui_questions; else text_questions; fi
 
+FS=${FS:-$DEFAULT_FS}
 TIMEZONE=${TIMEZONE:-$DEFAULT_TIMEZONE}
 SSH=${SSH:-1}
-[ -b "$DISK" ] || die "not a block device: $DISK"
-DISK=$(realpath "$DISK")
-list_disks | awk '{print $1}' | grep -qxF "$DISK" \
-	|| die "$DISK is not an installable disk (choose one of: $(list_disks | awk '{print $1}' | xargs))"
-[ "$(basename "$DISK")" != "$(live_disk)" ] || die "$DISK holds the live medium"
+valid_fs "$FS" || die "unsupported filesystem: $FS (choose one of: $FILESYSTEMS)"
+BIOS_TARGET=""
+if [ "$MODE" = guided ]; then
+	[ -b "$DISK" ] || die "not a block device: $DISK"
+	DISK=$(realpath "$DISK")
+	list_disks | awk '{print $1}' | grep -qxF "$DISK" \
+		|| die "$DISK is not an installable disk (choose one of: $(list_disks | awk '{print $1}' | xargs))"
+	[ "$(basename "$DISK")" != "$(live_disk)" ] || die "$DISK holds the live medium"
+	BIOS_TARGET=$DISK
+else
+	for v in ROOT_PART EFI_PART HOME_PART SWAP_PART; do
+		[ -z "${!v}" ] || printf -v "$v" '%s' "$(realpath "${!v}")"
+	done
+	if [ -n "$HOME_PART" ] && [ "$FORMAT_HOME" -eq 1 ]; then
+		HOME_FS=${HOME_FS:-$FS}
+		valid_fs "$HOME_FS" || die "unsupported filesystem for /home: $HOME_FS"
+	elif [ -n "$HOME_PART" ]; then
+		HOME_FS=$(part_fstype "$HOME_PART")
+	fi
+	msg=$(check_manual) || die "$msg"
+	BIOS_TARGET=$(bios_target_for "$(part_disk "$ROOT_PART")")
+fi
 valid_hostname "$HOSTNAME_NEW" || die "invalid hostname: $HOSTNAME_NEW"
 valid_username "$USERNAME" || die "invalid username: $USERNAME"
 [ -n "$PASSWORD" ] || die "empty password"
 valid_timezone "$TIMEZONE" || die "unknown timezone: $TIMEZONE"
 
-if [ -d /sys/firmware/efi ]; then BOOTED=uefi; else BOOTED=bios; fi
+if [ "$MODE" = guided ]; then
+	LAYOUT="  Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs)) - ERASED
+  Layout:    1 MiB BIOS boot, 512 MiB EFI system (FAT32),
+             rest: / as $(fs_title "$FS")"
+else
+	LAYOUT="  /          $ROOT_PART  format as $(fs_title "$FS")"
+	if [ -n "$EFI_PART" ]; then
+		LAYOUT="$LAYOUT
+  /boot/efi  $EFI_PART  $([ "$FORMAT_EFI" -eq 1 ] && echo "format as FAT32" || echo "keep (existing files stay)")"
+	fi
+	if [ -n "$HOME_PART" ]; then
+		LAYOUT="$LAYOUT
+  /home      $HOME_PART  $([ "$FORMAT_HOME" -eq 1 ] && echo "format as $HOME_FS" || echo "keep files ($HOME_FS)")"
+	fi
+	[ -z "$SWAP_PART" ] || LAYOUT="$LAYOUT
+  swap       $SWAP_PART  format as swap"
+fi
+GRUB_DESC=""
+[ -z "$EFI_PART" ] && [ "$MODE" = manual ] || GRUB_DESC="UEFI"
+[ -z "$BIOS_TARGET" ] || GRUB_DESC="${GRUB_DESC:+$GRUB_DESC and }BIOS"
+SUMMARY="$LAYOUT
 
-SUMMARY="  Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs))
   Hostname:  $HOSTNAME_NEW
   User:      $USERNAME ($FULLNAME)
   Timezone:  $TIMEZONE
   SSH:       $([ "$SSH" -eq 1 ] && echo "server enabled" || echo "server disabled")
-  Booted in: $BOOTED mode (GRUB is installed for both UEFI and BIOS)"
+  GRUB:      for $GRUB_DESC (started in $BOOTED mode)"
 
 if [ "$TUI" -eq 1 ]; then
-	wt --title "Write the changes to disk?" --defaultno --yes-button "Install" --no-button "Cancel" --yesno \
+	if [ "$MODE" = guided ]; then
+		warn="ALL DATA ON $DISK WILL BE LOST."
+	else
+		warn="The partitions marked \"format\" WILL BE ERASED."
+	fi
+	wt --title "Write the changes to disk?" --defaultno --yes-button "Install" --no-button "Exit" --yesno \
 "$SUMMARY
 
-These partitions will be created on $DISK. ALL DATA ON IT WILL BE LOST.
-
-  1 MiB    BIOS boot
-  512 MiB  EFI system partition (FAT32, /boot/efi)
-  rest     btrfs: subvolume @ for /, @home for /home
-
-Write the changes to disk and install?" 22 76 \
-		|| { clear; echo "blankon-install: aborted, nothing was written" >&2; exit 1; }
+$warn Write the changes to disk and install?" 22 78 \
+		|| user_exit
 else
 	printf '\n%s\n\n' "$SUMMARY"
 	if [ "$ASSUME_YES" -ne 1 ]; then
-		read -r -p "Erase ALL data on $DISK and install? Type 'yes' to continue: " confirm
-		[ "$confirm" = yes ] || die "aborted"
+		read -r -p "Write the changes to disk and install? Type 'yes' to continue: " confirm
+		[ "$confirm" = yes ] || user_exit
 	fi
 fi
 
@@ -416,6 +772,46 @@ trap cleanup EXIT
 in_target() { chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
 	DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 "$@"; }
 
+release() {  # release PART: nothing may hold the partition before formatting
+	umount "$1" 2>/dev/null || true
+	swapoff "$1" 2>/dev/null || true
+}
+
+make_fs() {  # make_fs PART FS LABEL
+	wipefs -a -q "$1"
+	case $2 in
+		btrfs) mkfs.btrfs -q -f -L "$3" "$1" ;;
+		ext4) mkfs.ext4 -q -F -L "$3" "$1" ;;
+		xfs) mkfs.xfs -q -f -L "$3" "$1" ;;
+		vfat) mkfs.vfat -F 32 -n EFI "$1" >/dev/null ;;
+		swap) mkswap -L swap "$1" >/dev/null ;;
+		*) die "cannot format $1 as $2" ;;
+	esac
+}
+
+fs_opts() {
+	case $1 in
+		btrfs) echo "$BTRFS_OPTS" ;;
+		ext4|ext3|ext2) echo "defaults,noatime,errors=remount-ro" ;;
+		xfs) echo "defaults,noatime" ;;
+		*) echo defaults ;;
+	esac
+}
+
+fs_pass() {  # fs_pass FS MOUNTPOINT: fsck order in fstab
+	case $1 in
+		ext4|ext3|ext2) [ "$2" = / ] && echo 1 || echo 2 ;;
+		*) echo 0 ;;
+	esac
+}
+
+uuid_of() {
+	local u
+	u=$(blkid -p -s UUID -o value "$1" 2>/dev/null || true)
+	[ -n "$u" ] || die "could not read the filesystem UUID of $1"
+	echo "$u"
+}
+
 : > "$LOG"
 if [ "$TUI" -eq 1 ]; then
 	# Kernel messages (btrfs mounts and the like) would scribble over the
@@ -432,57 +828,77 @@ if [ "$TUI" -eq 1 ]; then
 else
 	exec > >(tee -a "$LOG") 2>&1
 fi
-echo "blankon-install: $DISK hostname=$HOSTNAME_NEW user=$USERNAME tz=$TIMEZONE ssh=$SSH boot=$BOOTED" >&2
+echo "blankon-install: mode=$MODE disk=$DISK root=$ROOT_PART efi=$EFI_PART(format=$FORMAT_EFI) home=$HOME_PART(format=$FORMAT_HOME,$HOME_FS) swap=$SWAP_PART fs=$FS hostname=$HOSTNAME_NEW user=$USERNAME tz=$TIMEZONE ssh=$SSH boot=$BOOTED bios_target=$BIOS_TARGET" >&2
 
-progress 1 "Partitioning $DISK..."
 # Load filesystem drivers now, before the copy puts the live system under
 # memory pressure; a late module load failure makes mount report
 # "wrong fs type".
-modprobe -a vfat nls_cp437 nls_ascii btrfs || die "cannot load filesystem modules"
-# Old filesystem signatures inside the partitions survive a new partition
-# table and can make the new filesystems ambiguous to blkid and mount.
-for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do
-	umount "$p" 2>/dev/null || true
-	swapoff "$p" 2>/dev/null || true
-	wipefs -a -q "$p" 2>/dev/null || true
-done
-wipefs -a -q "$DISK"
-sfdisk --quiet --wipe always --label gpt "$DISK" <<EOF
+# shellcheck disable=SC2086
+modprobe -a vfat nls_cp437 nls_ascii $FS ${HOME_FS:-} || die "cannot load filesystem modules"
+
+if [ "$MODE" = guided ]; then
+	progress 1 "Partitioning $DISK..."
+	# Old filesystem signatures inside the partitions survive a new partition
+	# table and can make the new filesystems ambiguous to blkid and mount.
+	for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do
+		release "$p"
+		wipefs -a -q "$p" 2>/dev/null || true
+	done
+	wipefs -a -q "$DISK"
+	sfdisk --quiet --wipe always --label gpt "$DISK" <<EOF
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
 size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=esp
 type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name=root
 EOF
-udevadm settle
-ESP=$(part 2) ROOT=$(part 3)
-for _ in 1 2 3 4 5; do [ -b "$ROOT" ] && break; sleep 1; done
-[ -b "$ROOT" ] || die "partition $ROOT did not appear"
+	udevadm settle
+	EFI_PART=$(part 2) ROOT_PART=$(part 3) FORMAT_EFI=1
+	for _ in 1 2 3 4 5; do [ -b "$ROOT_PART" ] && break; sleep 1; done
+	[ -b "$ROOT_PART" ] || die "partition $ROOT_PART did not appear"
+	wipefs -a -q "$(part 1)"
+fi
 
-progress 3 "Creating filesystems..."
-wipefs -a -q "$(part 1)" "$ESP" "$ROOT"
-mkfs.vfat -F 32 -n EFI "$ESP" >/dev/null
-mkfs.btrfs -q -f -L blankon "$ROOT"
+progress 3 "Formatting partitions..."
+for p in "$ROOT_PART" "$EFI_PART" "$HOME_PART" "$SWAP_PART"; do [ -z "$p" ] || release "$p"; done
+make_fs "$ROOT_PART" "$FS" blankon
+[ -z "$EFI_PART" ] || [ "$FORMAT_EFI" -eq 0 ] || make_fs "$EFI_PART" vfat EFI
+[ -z "$HOME_PART" ] || [ "$FORMAT_HOME" -eq 0 ] || make_fs "$HOME_PART" "$HOME_FS" home
+[ -z "$SWAP_PART" ] || make_fs "$SWAP_PART" swap swap
+udevadm settle || true
 
-progress 5 "Creating btrfs subvolumes @ and @home..."
+progress 5 "Mounting the target filesystems..."
 mkdir -p "$TARGET"
-mount -t btrfs -o "$BTRFS_OPTS" "$ROOT" "$TARGET"
-btrfs -q subvolume create "$TARGET/@"
-btrfs -q subvolume create "$TARGET/@home"
-umount "$TARGET"
-mount -t btrfs -o "$BTRFS_OPTS,subvol=@" "$ROOT" "$TARGET"
-mkdir -p "$TARGET/home"
-mount -t btrfs -o "$BTRFS_OPTS,subvol=@home" "$ROOT" "$TARGET/home"
+ROOT_OPTS=$(fs_opts "$FS")
+if [ "$FS" = btrfs ]; then
+	mount -t btrfs -o "$ROOT_OPTS" "$ROOT_PART" "$TARGET"
+	btrfs -q subvolume create "$TARGET/@"
+	[ -n "$HOME_PART" ] || btrfs -q subvolume create "$TARGET/@home"
+	umount "$TARGET"
+	mount -t btrfs -o "$ROOT_OPTS,subvol=@" "$ROOT_PART" "$TARGET"
+	if [ -z "$HOME_PART" ]; then
+		mkdir -p "$TARGET/home"
+		mount -t btrfs -o "$ROOT_OPTS,subvol=@home" "$ROOT_PART" "$TARGET/home"
+	fi
+else
+	mount -t "$FS" -o "$ROOT_OPTS" "$ROOT_PART" "$TARGET"
+fi
+if [ -n "$HOME_PART" ]; then
+	mkdir -p "$TARGET/home"
+	mount -t "$HOME_FS" -o "$(fs_opts "$HOME_FS")" "$HOME_PART" "$TARGET/home"
+fi
 
 progress 6 "Copying the system..."
 if [ -n "$GAUGE_FD" ]; then
 	# -percentage prints one number per line: map 0-100 onto 6-75.
 	unsquashfs -percentage -f -d "$TARGET" "$SQUASHFS" | while read -r pct; do
-		case $pct in ''|*[!0-9]*) ;; *) progress $((6 + pct * 69 / 100)) "Copying the system... $pct%" ;; esac
+		case $pct in ''|*[!0-9]*) ;; *) progress $((6 + pct * 69 / 100)) "Copying the system..." ;; esac
 	done
 else
 	unsquashfs -f -d "$TARGET" "$SQUASHFS"
 fi
-mkdir -p "$TARGET/boot/efi"
-mount "$ESP" "$TARGET/boot/efi"
+if [ -n "$EFI_PART" ]; then
+	mkdir -p "$TARGET/boot/efi"
+	mount -t vfat "$EFI_PART" "$TARGET/boot/efi"
+fi
 
 for m in dev dev/pts proc sys run; do mount --bind "/$m" "$TARGET/$m"; done
 if [ -d /sys/firmware/efi/efivars ]; then
@@ -490,14 +906,19 @@ if [ -d /sys/firmware/efi/efivars ]; then
 fi
 
 progress 76 "Configuring the system..."
-ROOT_UUID=$(blkid -p -s UUID -o value "$ROOT") ESP_UUID=$(blkid -p -s UUID -o value "$ESP")
-[ -n "$ROOT_UUID" ] && [ -n "$ESP_UUID" ] || die "could not read filesystem UUIDs of $ROOT / $ESP"
-cat > "$TARGET/etc/fstab" <<EOF
-# <file system>                           <mount point> <type> <options>          <dump> <pass>
-UUID=$ROOT_UUID /             btrfs  $BTRFS_OPTS,subvol=@      0  0
-UUID=$ROOT_UUID /home         btrfs  $BTRFS_OPTS,subvol=@home  0  0
-UUID=$ESP_UUID                            /boot/efi     vfat   umask=0077         0      1
-EOF
+ROOT_UUID=$(uuid_of "$ROOT_PART")
+{
+	echo "# <file system>  <mount point>  <type>  <options>  <dump>  <pass>"
+	if [ "$FS" = btrfs ]; then
+		echo "UUID=$ROOT_UUID  /  btrfs  $ROOT_OPTS,subvol=@  0  0"
+		[ -n "$HOME_PART" ] || echo "UUID=$ROOT_UUID  /home  btrfs  $ROOT_OPTS,subvol=@home  0  0"
+	else
+		echo "UUID=$ROOT_UUID  /  $FS  $ROOT_OPTS  0  $(fs_pass "$FS" /)"
+	fi
+	[ -z "$HOME_PART" ] || echo "UUID=$(uuid_of "$HOME_PART")  /home  $HOME_FS  $(fs_opts "$HOME_FS")  0  $(fs_pass "$HOME_FS" /home)"
+	[ -z "$EFI_PART" ] || echo "UUID=$(uuid_of "$EFI_PART")  /boot/efi  vfat  umask=0077  0  1"
+	[ -z "$SWAP_PART" ] || echo "UUID=$(uuid_of "$SWAP_PART")  none  swap  sw  0  0"
+} > "$TARGET/etc/fstab"
 echo "$HOSTNAME_NEW" > "$TARGET/etc/hostname"
 cat > "$TARGET/etc/hosts" <<EOF
 127.0.0.1	localhost
@@ -536,6 +957,8 @@ fi
 progress 82 "Creating user $USERNAME..."
 in_target useradd -m -s /bin/bash -c "$FULLNAME" -G "$USER_GROUPS" "$USERNAME" 2>/dev/null \
 	|| in_target useradd -m -s /bin/bash -c "$FULLNAME" -G sudo "$USERNAME"
+# A kept /home may already hold a directory of that name.
+in_target chown "$USERNAME:$USERNAME" "/home/$USERNAME"
 printf '%s:%s\n' "$USERNAME" "$PASSWORD" | in_target chpasswd
 in_target passwd -l root >/dev/null
 
@@ -544,13 +967,18 @@ in_target update-initramfs -u -k all
 
 progress 92 "Installing the GRUB boot loader..."
 [ -f "$TARGET/etc/default/grub" ] || cp "$TARGET/usr/share/grub/default/grub" "$TARGET/etc/default/grub"
-in_target grub-install --target=i386-pc "$DISK"
-# Removable-media path (EFI/BOOT/BOOTX64.EFI) works without NVRAM entries.
-in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
-	--removable --no-nvram
-if [ "$BOOTED" = uefi ]; then
-	in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
-		--bootloader-id=BlankOn
+[ -z "$BIOS_TARGET" ] || in_target grub-install --target=i386-pc "$BIOS_TARGET"
+if [ -n "$EFI_PART" ]; then
+	# Removable-media path (EFI/BOOT/BOOTX64.EFI) works without NVRAM
+	# entries; never replace one that another system put on a kept ESP.
+	if [ ! -e "$TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI" ]; then
+		in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+			--removable --no-nvram
+	fi
+	if [ "$BOOTED" = uefi ]; then
+		in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+			--bootloader-id=BlankOn
+	fi
 fi
 progress 97 "Generating the GRUB configuration..."
 in_target update-grub
@@ -567,7 +995,7 @@ if [ "$TUI" -eq 1 ]; then
 	close_gauge
 	unmount_target
 	if wt --title "Finish the installation" --yes-button "Reboot" --no-button "Exit" --yesno \
-"Installation complete. BlankOn is installed on $DISK.
+"Installation complete. BlankOn Edge is installed.
 
 Remove the installation medium (USB stick or DVD) so the new system \
 boots, then log in as $USERNAME.
