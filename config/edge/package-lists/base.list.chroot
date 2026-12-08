@@ -19,3 +19,4 @@ efibootmgr
 fdisk
 btrfs-progs
 openssh-server
+whiptail

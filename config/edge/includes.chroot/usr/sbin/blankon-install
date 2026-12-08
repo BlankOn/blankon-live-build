@@ -6,18 +6,22 @@
 # legacy BIOS, so the disk boots either way. The root filesystem is btrfs
 # with an @ subvolume for / and @home for /home.
 #
-# Interactive by default; every question can be answered with an option for
-# unattended installs. Run with --help for usage.
+# On a terminal it shows whiptail (newt) dialogs in the style of the Debian
+# installer; --text uses plain prompts instead. Every question can also be
+# answered with an option for unattended installs. Run with --help for usage.
 set -euo pipefail
 
 SQUASHFS=${SQUASHFS:-/run/live/medium/live/filesystem.squashfs}
 TARGET=/mnt/blankon-target
+LOG=/var/log/blankon-install.log
 BTRFS_OPTS="defaults,noatime,compress=zstd:1"
 DEFAULT_TIMEZONE=Asia/Jakarta
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
 USER_GROUPS="sudo,adm,audio,video,plugdev,netdev,users"
+BACKTITLE="BlankOn Edge Installer"
 
-DISK="" HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE="" ASSUME_YES=0 SSH=1
+DISK="" HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE=""
+ASSUME_YES=0 SSH="" FORCE_TEXT=0
 
 usage() {
 	cat <<EOF
@@ -32,18 +36,20 @@ Installs this live system to a disk. ALL DATA ON THE DISK IS ERASED.
   --password TEXT      password of the first user (prefer the prompt)
   --timezone ZONE      e.g. Asia/Jakarta, UTC (asked if not given;
                        with --yes the default is $DEFAULT_TIMEZONE)
-  --no-ssh             do not enable the SSH server on the installed system
-  --yes                do not ask for confirmation before erasing the disk
+  --ssh / --no-ssh     enable or disable the SSH server on the installed
+                       system (asked if not given; default: enabled)
+  --text               plain text prompts instead of the dialog interface
+  --yes                do not ask anything that has a default and do not ask
+                       for confirmation before erasing the disk
   -h, --help           show this help
 
 Layout (GPT): 1 MiB BIOS boot, 512 MiB EFI system (FAT32), and the rest of
 the disk as a single btrfs filesystem (zstd compression, noatime) with
 subvolumes @ (mounted at /) and @home (mounted at /home).
+
+A log is written to $LOG and copied to the installed system.
 EOF
 }
-
-die() { echo "blankon-install: $*" >&2; exit 1; }
-step() { printf '\n==> %s\n' "$*"; }
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -53,7 +59,9 @@ while [ $# -gt 0 ]; do
 		--fullname) FULLNAME=$2; shift ;;
 		--password) PASSWORD=$2; shift ;;
 		--timezone) TIMEZONE=$2; shift ;;
+		--ssh) SSH=1 ;;
 		--no-ssh) SSH=0 ;;
+		--text) FORCE_TEXT=1 ;;
 		--yes) ASSUME_YES=1 ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
@@ -62,7 +70,45 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
-[ -f "$SQUASHFS" ] || die "live filesystem not found at $SQUASHFS (is this the live system?)"
+
+# Dialogs only on a real terminal, and not for unattended (--yes) runs.
+if [ "$FORCE_TEXT" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ] && [ -t 1 ] \
+	&& command -v whiptail >/dev/null; then
+	TUI=1
+else
+	TUI=0
+fi
+GAUGE_FD="" GAUGE_PID="" SAVED_PRINTK=""
+
+# ---------------------------------------------------------------- helpers
+
+# whiptail prints the answer on stderr; swap so $(wt ...) captures it.
+wt() { whiptail --backtitle "$BACKTITLE" "$@" 3>&1 1>&2 2>&3; }
+
+die() {
+	if [ "$TUI" -eq 1 ] && [ -z "$GAUGE_FD" ]; then
+		wt --title "Installation aborted" --msgbox "$*" 10 70 || true
+		clear
+	fi
+	echo "blankon-install: $*" >&2
+	exit 1
+}
+
+# Progress: a gauge in the dialog interface, "==> text" lines otherwise.
+progress() {  # progress PERCENT TEXT
+	if [ -n "$GAUGE_FD" ]; then
+		printf 'XXX\n%d\n%s\nXXX\n' "$1" "$2" >&"$GAUGE_FD"
+		echo "==> $2" >&2
+	else
+		printf '\n==> %s\n' "$2"
+	fi
+}
+
+valid_hostname() { [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; }
+valid_username() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; }
+valid_timezone() {
+	[[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$1" ]
+}
 
 # Disk that holds the live medium, so it is never offered as a target.
 live_disk() {
@@ -81,74 +127,248 @@ list_disks() {
 		}' | tr -s " "
 }
 
+# ------------------------------------------------------------ text prompts
+
 ask() {  # ask VAR "Prompt" DEFAULT
 	local reply
 	read -r -p "$2${3:+ [$3]}: " reply
 	printf -v "$1" '%s' "${reply:-$3}"
 }
 
-if [ -z "$DISK" ]; then
-	echo "Disks:"
-	list_disks | sed 's/^/  /'
-	ask DISK "Install to disk" "$(list_disks | awk 'NR==1{print $1}')"
-fi
+text_questions() {
+	if [ -z "$DISK" ]; then
+		echo "Disks:"
+		list_disks | sed 's/^/  /'
+		ask DISK "Install to disk" "$(list_disks | awk 'NR==1{print $1}')"
+	fi
+	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" blankon
+	while [ -z "$USERNAME" ]; do ask USERNAME "Username" ""; done
+	[ -n "$FULLNAME" ] || ask FULLNAME "Full name" "$USERNAME"
+	local again
+	while [ -z "$PASSWORD" ]; do
+		read -r -s -p "Password for $USERNAME: " PASSWORD; echo
+		read -r -s -p "Repeat password: " again; echo
+		if [ "$PASSWORD" != "$again" ]; then echo "Passwords do not match."; PASSWORD=""; fi
+	done
+	if [ -z "$TIMEZONE" ] && [ "$ASSUME_YES" -ne 1 ]; then
+		echo "Timezone: Region/City, e.g. Asia/Jakarta, Asia/Makassar, Asia/Jayapura, UTC."
+		echo "Type '?' to list them all."
+		while :; do
+			ask TIMEZONE "Timezone" "$DEFAULT_TIMEZONE"
+			if [ "$TIMEZONE" = "?" ]; then
+				(cd /usr/share/zoneinfo && find . -type f -path './[A-Z]*' ! -name '*.tab' \
+					! -path './posix/*' ! -path './right/*' | sed 's|^\./||' | sort | column -c "${COLUMNS:-80}") | less -F
+			elif valid_timezone "$TIMEZONE"; then
+				break
+			else
+				echo "Unknown timezone: $TIMEZONE"
+			fi
+			TIMEZONE=""
+		done
+	fi
+	if [ -z "$SSH" ] && [ "$ASSUME_YES" -ne 1 ]; then
+		local reply
+		read -r -p "Enable the SSH server? [Y/n]: " reply
+		case $reply in [nN]*) SSH=0 ;; *) SSH=1 ;; esac
+	fi
+}
+
+# ------------------------------------------------------- dialog interface
+
+tui_cancelled() {
+	if wt --title "Abort installation" --defaultno --yesno \
+		"Do you want to abort the installation?\n\nNothing has been written to any disk yet." 10 60; then
+		clear; echo "blankon-install: aborted" >&2; exit 1
+	fi
+}
+
+tui_error() { wt --title "$1" --msgbox "$2" 10 64 || true; }
+
+tui_input() {  # tui_input VAR TITLE TEXT DEFAULT [password]
+	local box=--inputbox value
+	[ "${5:-}" = password ] && box=--passwordbox
+	while ! value=$(wt --title "$2" $box "$3" 14 70 "$4"); do tui_cancelled; done
+	printf -v "$1" '%s' "$value"
+}
+
+tui_welcome() {
+	wt --title "Welcome" --yes-button "Continue" --no-button "Cancel" --yesno \
+"Welcome to the BlankOn Edge installer.
+
+This copies the running system to a disk. You will be asked for a disk, \
+a hostname, the first user and the time zone; nothing is written until you \
+confirm at the end.
+
+The selected disk is erased completely and used for BlankOn alone \
+(btrfs with @ and @home subvolumes, bootable in UEFI and BIOS mode)." 17 70 \
+	|| tui_cancelled
+}
+
+tui_disk() {
+	local items=() name rest
+	while read -r name rest; do
+		items+=("$name" "${rest:-disk}")
+	done < <(list_disks)
+	[ ${#items[@]} -gt 0 ] || die "No installable disk was found. Attach a disk and run blankon-install again."
+	while :; do
+		if DISK=$(wt --title "Partition disks" --menu \
+"Select the disk to install BlankOn on.
+
+ALL DATA ON THE SELECTED DISK WILL BE ERASED." 18 70 6 "${items[@]}"); then
+			return
+		fi
+		tui_cancelled
+	done
+}
+
+tui_hostname() {
+	while :; do
+		tui_input HOSTNAME_NEW "Configure the network" \
+"Please enter the hostname for this system.
+
+The hostname is a single word that identifies your system to the network. \
+Use letters, digits and hyphens." "${HOSTNAME_NEW:-blankon}"
+		valid_hostname "$HOSTNAME_NEW" && return
+		tui_error "Invalid hostname" "\"$HOSTNAME_NEW\" is not a valid hostname.\n\nUse letters, digits and hyphens (not at the start or end), at most 63 characters."
+	done
+}
+
+tui_user() {
+	local suggest
+	if [ -z "$FULLNAME" ]; then
+		tui_input FULLNAME "Set up users and passwords" \
+"A user account will be created for you to use instead of the root account \
+for non-administrative activities. This user can run administrative \
+commands with sudo.
+
+Full name for the new user:" ""
+	fi
+	while [ -z "$USERNAME" ] || ! valid_username "$USERNAME"; do
+		suggest=$(printf '%s' "${FULLNAME%% *}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+		[[ "$suggest" =~ ^[a-z_] ]] || suggest=""
+		tui_input USERNAME "Set up users and passwords" \
+"Select a username for the new account. It should start with a lower-case \
+letter, followed by any combination of numbers and more lower-case letters." \
+			"${USERNAME:-$suggest}"
+		valid_username "$USERNAME" && break
+		tui_error "Invalid username" "\"$USERNAME\" is not a valid username.\n\nStart with a lower-case letter; use lower-case letters, digits, '-' and '_'."
+		USERNAME=""
+	done
+	[ -n "$FULLNAME" ] || FULLNAME=$USERNAME
+	local again
+	while [ -z "$PASSWORD" ]; do
+		tui_input PASSWORD "Set up users and passwords" \
+"Choose a password for $USERNAME.
+
+The root account is locked; use this account with sudo for administration." "" password
+		if [ -z "$PASSWORD" ]; then
+			tui_error "Empty password" "The password must not be empty."
+			continue
+		fi
+		tui_input again "Set up users and passwords" \
+"Please enter the same password again to verify that you have typed it correctly." "" password
+		if [ "$PASSWORD" != "$again" ]; then
+			tui_error "Password mismatch" "The two passwords you entered were not the same. Please try again."
+			PASSWORD=""
+		fi
+	done
+}
+
+tui_timezone() {
+	local current=${TIMEZONE:-$DEFAULT_TIMEZONE} region city items r c
+	while :; do
+		items=()
+		for r in Asia Africa America Antarctica Arctic Atlantic Australia Europe Indian Pacific; do
+			[ -d "/usr/share/zoneinfo/$r" ] && items+=("$r" "")
+		done
+		items+=(UTC "Coordinated Universal Time")
+		if ! region=$(wt --title "Configure the clock" --default-item "${current%%/*}" --menu \
+"Select the region of your time zone.
+
+Indonesia: Asia, then Jakarta (WIB), Makassar (WITA) or Jayapura (WIT)." \
+			20 70 9 "${items[@]}"); then
+			tui_cancelled; continue
+		fi
+		if [ "$region" = UTC ]; then TIMEZONE=UTC; return; fi
+		items=()
+		while read -r c; do items+=("$c" ""); done < <(
+			cd "/usr/share/zoneinfo/$region" && find . -type f | sed 's|^\./||' | sort)
+		if city=$(wt --title "Configure the clock" --cancel-button "Back" \
+			--default-item "${current#*/}" --menu "Select a city in your time zone ($region):" \
+			20 70 12 "${items[@]}"); then
+			TIMEZONE=$region/$city
+			valid_timezone "$TIMEZONE" && return
+		fi
+	done
+}
+
+tui_ssh() {
+	local rc=0
+	wt --title "Software selection" --yesno \
+"Enable the SSH server on the installed system?
+
+This lets you log in remotely with \"ssh $USERNAME@$HOSTNAME_NEW\". \
+New host keys are generated for this installation." 12 70 || rc=$?
+	case $rc in 0) SSH=1 ;; 1) SSH=0 ;; *) tui_cancelled; tui_ssh ;; esac
+}
+
+tui_questions() {
+	tui_welcome
+	[ -n "$DISK" ] || tui_disk
+	[ -n "$HOSTNAME_NEW" ] || tui_hostname
+	tui_user
+	[ -n "$TIMEZONE" ] || tui_timezone
+	[ -n "$SSH" ] || tui_ssh
+}
+
+# ------------------------------------------------------------ questions
+
+[ -f "$SQUASHFS" ] || die "The live filesystem was not found at $SQUASHFS. blankon-install only runs on the BlankOn live system."
+
+if [ "$TUI" -eq 1 ]; then tui_questions; else text_questions; fi
+
+TIMEZONE=${TIMEZONE:-$DEFAULT_TIMEZONE}
+SSH=${SSH:-1}
 [ -b "$DISK" ] || die "not a block device: $DISK"
 DISK=$(realpath "$DISK")
 list_disks | awk '{print $1}' | grep -qxF "$DISK" \
 	|| die "$DISK is not an installable disk (choose one of: $(list_disks | awk '{print $1}' | xargs))"
 [ "$(basename "$DISK")" != "$(live_disk)" ] || die "$DISK holds the live medium"
-
-[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" blankon
-[[ "$HOSTNAME_NEW" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || die "invalid hostname: $HOSTNAME_NEW"
-
-while [ -z "$USERNAME" ]; do ask USERNAME "Username" ""; done
-[[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid username: $USERNAME"
-[ -n "$FULLNAME" ] || ask FULLNAME "Full name" "$USERNAME"
-
-while [ -z "$PASSWORD" ]; do
-	read -r -s -p "Password for $USERNAME: " PASSWORD; echo
-	read -r -s -p "Repeat password: " again; echo
-	if [ "$PASSWORD" != "$again" ]; then echo "Passwords do not match."; PASSWORD=""; fi
-done
-
-valid_timezone() {
-	[[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$1" ]
-}
-if [ -z "$TIMEZONE" ] && [ "$ASSUME_YES" -ne 1 ]; then
-	echo "Timezone: Region/City, e.g. Asia/Jakarta, Asia/Makassar, Asia/Jayapura, UTC."
-	echo "Type '?' to list them all."
-	while :; do
-		ask TIMEZONE "Timezone" "$DEFAULT_TIMEZONE"
-		if [ "$TIMEZONE" = "?" ]; then
-			(cd /usr/share/zoneinfo && find . -type f -path './[A-Z]*' ! -name '*.tab' \
-				! -path './posix/*' ! -path './right/*' | sed 's|^\./||' | sort | column -c "${COLUMNS:-80}") | less -F
-		elif valid_timezone "$TIMEZONE"; then
-			break
-		else
-			echo "Unknown timezone: $TIMEZONE"
-		fi
-		TIMEZONE=""
-	done
-fi
-TIMEZONE=${TIMEZONE:-$DEFAULT_TIMEZONE}
+valid_hostname "$HOSTNAME_NEW" || die "invalid hostname: $HOSTNAME_NEW"
+valid_username "$USERNAME" || die "invalid username: $USERNAME"
+[ -n "$PASSWORD" ] || die "empty password"
 valid_timezone "$TIMEZONE" || die "unknown timezone: $TIMEZONE"
 
 if [ -d /sys/firmware/efi ]; then BOOTED=uefi; else BOOTED=bios; fi
 
-cat <<EOF
-
-  Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs))
+SUMMARY="  Disk:      $DISK ($(lsblk -dno SIZE,MODEL "$DISK" | xargs))
   Hostname:  $HOSTNAME_NEW
   User:      $USERNAME ($FULLNAME)
   Timezone:  $TIMEZONE
   SSH:       $([ "$SSH" -eq 1 ] && echo "server enabled" || echo "server disabled")
-  Booted in: $BOOTED mode (GRUB is installed for both UEFI and BIOS)
+  Booted in: $BOOTED mode (GRUB is installed for both UEFI and BIOS)"
 
-EOF
-if [ "$ASSUME_YES" -ne 1 ]; then
-	read -r -p "Erase ALL data on $DISK and install? Type 'yes' to continue: " confirm
-	[ "$confirm" = yes ] || die "aborted"
+if [ "$TUI" -eq 1 ]; then
+	wt --title "Write the changes to disk?" --defaultno --yes-button "Install" --no-button "Cancel" --yesno \
+"$SUMMARY
+
+These partitions will be created on $DISK. ALL DATA ON IT WILL BE LOST.
+
+  1 MiB    BIOS boot
+  512 MiB  EFI system partition (FAT32, /boot/efi)
+  rest     btrfs: subvolume @ for /, @home for /home
+
+Write the changes to disk and install?" 22 76 \
+		|| { clear; echo "blankon-install: aborted, nothing was written" >&2; exit 1; }
+else
+	printf '\n%s\n\n' "$SUMMARY"
+	if [ "$ASSUME_YES" -ne 1 ]; then
+		read -r -p "Erase ALL data on $DISK and install? Type 'yes' to continue: " confirm
+		[ "$confirm" = yes ] || die "aborted"
+	fi
 fi
+
+# ------------------------------------------------------------- install
 
 part() {  # part N -> partition device of $DISK
 	case $DISK in
@@ -157,18 +377,64 @@ part() {  # part N -> partition device of $DISK
 	esac
 }
 
-cleanup() {
-	set +e
+unmount_target() {
+	local m
 	for m in sys/firmware/efi/efivars sys proc dev/pts dev run boot/efi home ""; do
 		mountpoint -q "$TARGET/$m" && umount -l "$TARGET/$m"
 	done
+	return 0
+}
+
+close_gauge() {
+	[ -n "$GAUGE_FD" ] || return 0
+	exec {GAUGE_FD}>&-
+	GAUGE_FD=""
+	wait "$GAUGE_PID" 2>/dev/null || true
+	exec 1>&6 2>&7
+	# Give the console its kernel log level back.
+	[ -z "$SAVED_PRINTK" ] || echo "$SAVED_PRINTK" > /proc/sys/kernel/printk 2>/dev/null || true
+}
+
+cleanup() {
+	local rc=$?
+	set +e
+	unmount_target
+	if [ -n "$GAUGE_FD" ]; then
+		close_gauge
+		if [ "$rc" -ne 0 ]; then
+			wt --title "Installation failed" --msgbox \
+"The installation failed. The last lines of $LOG:
+
+$(tail -n 12 "$LOG" | cut -c1-70)" 22 76
+			clear
+		fi
+	fi
+	exit "$rc"
 }
 trap cleanup EXIT
 
 in_target() { chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
 	DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 "$@"; }
 
-step "Partitioning $DISK"
+: > "$LOG"
+if [ "$TUI" -eq 1 ]; then
+	# Kernel messages (btrfs mounts and the like) would scribble over the
+	# dialogs when the system was booted without "quiet": keep only
+	# emergencies on the console while the gauge is up, as d-i does.
+	SAVED_PRINTK=$(cut -f1 /proc/sys/kernel/printk 2>/dev/null || true)
+	dmesg -n 1 2>/dev/null || true
+	# Keep the terminal on fds 6/7 for the gauge; command output goes to the log.
+	exec 6>&1 7>&2
+	exec {GAUGE_FD}> >(whiptail --backtitle "$BACKTITLE" --title "Installing the system" \
+		--gauge "Starting..." 8 76 0)
+	GAUGE_PID=$!
+	exec >>"$LOG" 2>&1
+else
+	exec > >(tee -a "$LOG") 2>&1
+fi
+echo "blankon-install: $DISK hostname=$HOSTNAME_NEW user=$USERNAME tz=$TIMEZONE ssh=$SSH boot=$BOOTED" >&2
+
+progress 1 "Partitioning $DISK..."
 # Load filesystem drivers now, before the copy puts the live system under
 # memory pressure; a late module load failure makes mount report
 # "wrong fs type".
@@ -191,12 +457,12 @@ ESP=$(part 2) ROOT=$(part 3)
 for _ in 1 2 3 4 5; do [ -b "$ROOT" ] && break; sleep 1; done
 [ -b "$ROOT" ] || die "partition $ROOT did not appear"
 
-step "Creating filesystems"
+progress 3 "Creating filesystems..."
 wipefs -a -q "$(part 1)" "$ESP" "$ROOT"
 mkfs.vfat -F 32 -n EFI "$ESP" >/dev/null
 mkfs.btrfs -q -f -L blankon "$ROOT"
 
-step "Creating btrfs subvolumes @ and @home"
+progress 5 "Creating btrfs subvolumes @ and @home..."
 mkdir -p "$TARGET"
 mount -t btrfs -o "$BTRFS_OPTS" "$ROOT" "$TARGET"
 btrfs -q subvolume create "$TARGET/@"
@@ -206,8 +472,15 @@ mount -t btrfs -o "$BTRFS_OPTS,subvol=@" "$ROOT" "$TARGET"
 mkdir -p "$TARGET/home"
 mount -t btrfs -o "$BTRFS_OPTS,subvol=@home" "$ROOT" "$TARGET/home"
 
-step "Copying the system (this takes a while)"
-unsquashfs -f -d "$TARGET" "$SQUASHFS"
+progress 6 "Copying the system..."
+if [ -n "$GAUGE_FD" ]; then
+	# -percentage prints one number per line: map 0-100 onto 6-75.
+	unsquashfs -percentage -f -d "$TARGET" "$SQUASHFS" | while read -r pct; do
+		case $pct in ''|*[!0-9]*) ;; *) progress $((6 + pct * 69 / 100)) "Copying the system... $pct%" ;; esac
+	done
+else
+	unsquashfs -f -d "$TARGET" "$SQUASHFS"
+fi
 mkdir -p "$TARGET/boot/efi"
 mount "$ESP" "$TARGET/boot/efi"
 
@@ -216,7 +489,7 @@ if [ -d /sys/firmware/efi/efivars ]; then
 	mount --bind /sys/firmware/efi/efivars "$TARGET/sys/firmware/efi/efivars"
 fi
 
-step "Configuring the system"
+progress 76 "Configuring the system..."
 ROOT_UUID=$(blkid -p -s UUID -o value "$ROOT") ESP_UUID=$(blkid -p -s UUID -o value "$ESP")
 [ -n "$ROOT_UUID" ] && [ -n "$ESP_UUID" ] || die "could not read filesystem UUIDs of $ROOT / $ESP"
 cat > "$TARGET/etc/fstab" <<EOF
@@ -240,7 +513,7 @@ rm -f "$TARGET/etc/machine-id" "$TARGET/var/lib/dbus/machine-id"
 in_target systemd-machine-id-setup >/dev/null
 rm -f "$TARGET/etc/profile.d/blankon-install-hint.sh"
 
-step "Removing live-system packages"
+progress 78 "Removing live-system packages..."
 installed=""
 for p in $LIVE_PACKAGES; do
 	in_target dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" && installed="$installed $p"
@@ -248,7 +521,7 @@ done
 # shellcheck disable=SC2086
 [ -z "$installed" ] || in_target apt-get purge -y -q $installed >/dev/null
 
-step "Setting up the SSH server"
+progress 81 "Setting up the SSH server..."
 # Host keys must be unique to this installation.
 rm -f "$TARGET"/etc/ssh/ssh_host_*
 if [ -x "$TARGET/usr/sbin/sshd" ]; then
@@ -260,16 +533,16 @@ if [ -x "$TARGET/usr/sbin/sshd" ]; then
 	fi
 fi
 
-step "Creating user $USERNAME"
+progress 82 "Creating user $USERNAME..."
 in_target useradd -m -s /bin/bash -c "$FULLNAME" -G "$USER_GROUPS" "$USERNAME" 2>/dev/null \
 	|| in_target useradd -m -s /bin/bash -c "$FULLNAME" -G sudo "$USERNAME"
 printf '%s:%s\n' "$USERNAME" "$PASSWORD" | in_target chpasswd
 in_target passwd -l root >/dev/null
 
-step "Building the initramfs"
+progress 84 "Building the initramfs..."
 in_target update-initramfs -u -k all
 
-step "Installing the boot loader"
+progress 92 "Installing the GRUB boot loader..."
 [ -f "$TARGET/etc/default/grub" ] || cp "$TARGET/usr/share/grub/default/grub" "$TARGET/etc/default/grub"
 in_target grub-install --target=i386-pc "$DISK"
 # Removable-media path (EFI/BOOT/BOOTX64.EFI) works without NVRAM entries.
@@ -279,7 +552,30 @@ if [ "$BOOTED" = uefi ]; then
 	in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
 		--bootloader-id=BlankOn
 fi
+progress 97 "Generating the GRUB configuration..."
 in_target update-grub
 
+progress 99 "Finishing the installation..."
+mkdir -p "$TARGET/var/log/installer"
+cp "$LOG" "$TARGET/var/log/installer/blankon-install.log"
 sync
-step "Done. Remove the installation medium and reboot."
+progress 100 "Done."
+echo "==> Done. Remove the installation medium and reboot." >&2
+
+if [ "$TUI" -eq 1 ]; then
+	sleep 1
+	close_gauge
+	unmount_target
+	if wt --title "Finish the installation" --yes-button "Reboot" --no-button "Exit" --yesno \
+"Installation complete. BlankOn is installed on $DISK.
+
+Remove the installation medium (USB stick or DVD) so the new system \
+boots, then log in as $USERNAME.
+
+Reboot now?" 13 70; then
+		clear
+		systemctl reboot
+	fi
+	clear
+	echo "Installation complete. Remove the installation medium and reboot."
+fi
