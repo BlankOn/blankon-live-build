@@ -1,0 +1,22 @@
+#!/bin/sh
+
+set -e
+
+# Boot menu of the installed system: "BlankOn Edge" and "Advanced options"
+# instead of "BlankOn Linux GNU/Linux" and "Advanced options for BlankOn
+# Linux GNU/Linux". GRUB_DISTRIBUTOR comes from
+# /etc/default/grub.d/blankon-edge.cfg; 10_linux appends " GNU/Linux" to any
+# name but Ubuntu's, so let BlankOn names through as they are, and drop the
+# OS name from the submenu title.
+f=/etc/grub.d/10_linux
+sed -i \
+	-e 's/^    Ubuntu|\*GNU\/Linux)$/    Ubuntu|*GNU\/Linux|BlankOn*)/' \
+	-e 's/echo "Advanced options for ${OS}" | sed/echo "Advanced options" | sed/' \
+	-e 's/gettext_printf "Advanced options for %s" "${OS}"/gettext_printf "Advanced options"/' \
+	"$f"
+
+# Fail the build if grub2 changed and the patterns no longer match.
+grep -q '^    Ubuntu|\*GNU/Linux|BlankOn\*)$' "$f"
+grep -q 'echo "Advanced options" | sed' "$f"
+grep -q 'gettext_printf "Advanced options" |' "$f"
+! grep -q 'Advanced options for' "$f"

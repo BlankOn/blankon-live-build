@@ -5,8 +5,9 @@ set -e
 # The live user has a well-known password, so the SSH server stays off on
 # the live system (start it by hand with "sudo systemctl start ssh" after
 # changing the password). blankon-install enables it on the installed system
-# and generates host keys there. Host keys created at build time would be
-# shared by every copy of the image: remove them; live-config regenerates
-# keys at boot if sshd is started on the live system.
+# if asked to. Host keys created at build time would be shared by every copy
+# of the image: remove them. sshd-keygen.service creates new ones whenever
+# the SSH server starts without keys (see its drop-in in
+# /etc/systemd/system/sshd-keygen.service.d/).
 systemctl disable ssh.service
 rm -f /etc/ssh/ssh_host_*

@@ -25,6 +25,8 @@ BTRFS_OPTS="defaults,noatime,compress=zstd:1"
 FILESYSTEMS="btrfs ext4"
 DEFAULT_FS=btrfs
 DEFAULT_TIMEZONE=Asia/Jakarta
+DEFAULT_HOSTNAME=blankon-edge
+DEFAULT_USERNAME=user
 LIVE_PACKAGES="live-boot live-boot-doc live-boot-initramfs-tools live-config live-config-doc live-config-systemd live-tools"
 USER_GROUPS="sudo,adm,audio,video,plugdev,netdev,users"
 BACKTITLE="BlankOn Edge Installer"
@@ -33,7 +35,7 @@ BIOS_BOOT_GUID=21686148-6449-6e6f-744e-656564454649
 MODE="" DISK="" FS=""
 ROOT_PART="" EFI_PART="" HOME_PART="" SWAP_PART="" FORMAT_EFI=0 FORMAT_HOME=0 HOME_FS=""
 HOSTNAME_NEW="" USERNAME="" FULLNAME="" PASSWORD="" TIMEZONE=""
-ASSUME_YES=0 SSH="" FORCE_TEXT=0
+ASSUME_YES=0 SSH="" FORCE_TEXT=0 BOOTLOADER="" INSTALL_EFI=1
 
 usage() {
 	cat <<EOF
@@ -57,12 +59,16 @@ Manual partitioning (partitions made beforehand, e.g. with cfdisk):
 
 Both:
   --filesystem FS        filesystem for /: btrfs (default) or ext4
-  --hostname NAME        hostname (default: blankon)
+  --hostname NAME        hostname (default: $DEFAULT_HOSTNAME)
   --user NAME            login name of the first user (member of sudo)
   --fullname TEXT        full name of the first user
   --password TEXT        password of the first user (prefer the prompt)
   --timezone ZONE        e.g. Asia/Jakarta, UTC (default: $DEFAULT_TIMEZONE)
   --ssh / --no-ssh       enable or disable the SSH server (default: enabled)
+  --bootloader WHERE     where to install GRUB: a disk (its master boot record,
+                         plus the EFI system partition if there is one),
+                         "efi" (EFI system partition only) or "none"
+                         (default: the disk that holds /)
   --text                 plain text prompts instead of the dialog interface
   --yes                  do not ask anything that has a default and do not
                          ask for confirmation before writing to disk
@@ -94,6 +100,7 @@ while [ $# -gt 0 ]; do
 		--timezone) TIMEZONE=$2; shift ;;
 		--ssh) SSH=1 ;;
 		--no-ssh) SSH=0 ;;
+		--bootloader) BOOTLOADER=$2; shift ;;
 		--text) FORCE_TEXT=1 ;;
 		--yes) ASSUME_YES=1 ;;
 		-h|--help) usage; exit 0 ;;
@@ -231,6 +238,20 @@ bios_target_for() {  # bios_target_for DISK
 	fi
 }
 
+# Disks whose master boot record can take GRUB for BIOS: "NAME SIZE MODEL".
+# In guided mode the target disk gets a BIOS boot partition, so it counts.
+bios_disks() {
+	local name rest
+	while read -r name rest; do
+		if { [ "$MODE" = guided ] && [ "$name" = "$DISK" ]; } || [ -n "$(bios_target_for "$name")" ]; then
+			echo "$name $rest"
+		fi
+	done < <(list_disks)
+}
+
+root_disk() { if [ "$MODE" = guided ]; then echo "$DISK"; else part_disk "$ROOT_PART"; fi; }
+has_esp() { [ "$MODE" = guided ] || [ -n "$EFI_PART" ]; }
+
 # Checks the manual layout; prints the problem and fails if it is unusable.
 check_manual() {
 	local parts p all
@@ -254,8 +275,15 @@ check_manual() {
 		echo "$HOME_PART has no usable filesystem to keep (found: \"$(part_fstype "$HOME_PART")\"): format it instead."
 		return 1
 	fi
+	if [ "$BOOTED" = bios ] && [ "$TUI" -eq 1 ] && [ -z "$BOOTLOADER" ]; then
+		if [ -z "$(bios_disks)" ]; then
+			echo "This computer was started in BIOS mode, but GRUB cannot be installed for BIOS on any disk: they are GPT disks without a BIOS boot partition. Create a 1 MiB partition of type \"BIOS boot\" (cfdisk: type \"BIOS boot\"; gdisk: EF02), or use an MBR (dos) partition table."
+			return 1
+		fi
+		return 0
+	fi
 	BIOS_TARGET=$(bios_target_for "$(part_disk "$ROOT_PART")")
-	if [ "$BOOTED" = bios ] && [ -z "$BIOS_TARGET" ]; then
+	if [ "$BOOTED" = bios ] && [ -z "$BOOTLOADER" ] && [ -z "$BIOS_TARGET" ]; then
 		echo "This computer was started in BIOS mode, but GRUB cannot be installed for BIOS on $(part_disk "$ROOT_PART"): it is a GPT disk without a BIOS boot partition. Create a 1 MiB partition of type \"BIOS boot\" (cfdisk: type \"BIOS boot\"; gdisk: EF02), or use an MBR (dos) partition table."
 		return 1
 	fi
@@ -283,8 +311,8 @@ text_questions() {
 	if [ -z "$FS" ] && [ "$ASSUME_YES" -ne 1 ]; then
 		ask FS "Filesystem for / ($(echo "$FILESYSTEMS" | sed 's/ /, /g'))" "$DEFAULT_FS"
 	fi
-	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" blankon
-	while [ -z "$USERNAME" ]; do ask USERNAME "Username" ""; done
+	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" "$DEFAULT_HOSTNAME"
+	while [ -z "$USERNAME" ]; do ask USERNAME "Username" "$DEFAULT_USERNAME"; done
 	[ -n "$FULLNAME" ] || ask FULLNAME "Full name" "$USERNAME"
 	local again
 	while [ -z "$PASSWORD" ]; do
@@ -341,12 +369,8 @@ tui_welcome() {
 	wt --title "Welcome" --yes-button "Continue" --no-button "Exit" --yesno \
 "Welcome to the BlankOn Edge installer.
 
-This copies the running system to your disk. You will choose how to \
-partition, a filesystem, a hostname, the first user and the time zone; \
-nothing is written until you confirm at the end.
-
 Choose Exit to use the live system instead, for example to partition \
-disks yourself with cfdisk. Run \"sudo blankon-install\" to come back." 18 70 \
+disks yourself with cfdisk. Run \"sudo blankon-install\" to come back." 13 70 \
 	|| user_exit
 }
 
@@ -545,14 +569,13 @@ tui_hostname() {
 "Please enter the hostname for this system.
 
 The hostname is a single word that identifies your system to the network. \
-Use letters, digits and hyphens." "${HOSTNAME_NEW:-blankon}"
+Use letters, digits and hyphens." "${HOSTNAME_NEW:-$DEFAULT_HOSTNAME}"
 		valid_hostname "$HOSTNAME_NEW" && return
 		tui_error "Invalid hostname" "\"$HOSTNAME_NEW\" is not a valid hostname.\n\nUse letters, digits and hyphens (not at the start or end), at most 63 characters."
 	done
 }
 
 tui_user() {
-	local suggest
 	if [ -z "$FULLNAME" ]; then
 		tui_input FULLNAME "Set up users and passwords" \
 "A user account will be created for you to use instead of the root account \
@@ -562,12 +585,10 @@ commands with sudo.
 Full name for the new user:" ""
 	fi
 	while [ -z "$USERNAME" ] || ! valid_username "$USERNAME"; do
-		suggest=$(printf '%s' "${FULLNAME%% *}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
-		[[ "$suggest" =~ ^[a-z_] ]] || suggest=""
 		tui_input USERNAME "Set up users and passwords" \
 "Select a username for the new account. It should start with a lower-case \
 letter, followed by any combination of numbers and more lower-case letters." \
-			"${USERNAME:-$suggest}"
+			"${USERNAME:-$DEFAULT_USERNAME}"
 		valid_username "$USERNAME" && break
 		tui_error "Invalid username" "\"$USERNAME\" is not a valid username.\n\nStart with a lower-case letter; use lower-case letters, digits, '-' and '_'."
 		USERNAME=""
@@ -625,9 +646,48 @@ tui_ssh() {
 	wt --title "Software selection" --yesno \
 "Enable the SSH server on the installed system?
 
-This lets you log in remotely with \"ssh $USERNAME@$HOSTNAME_NEW\". \
-New host keys are generated for this installation." 12 70 || rc=$?
+This lets you log in remotely with \"ssh $USERNAME@$HOSTNAME_NEW\"." 10 70 || rc=$?
 	case $rc in 0) SSH=1 ;; 1) SSH=0 ;; *) tui_cancelled; tui_ssh ;; esac
+}
+
+tui_bootloader() {
+	local items=() name rest text def esp
+	if [ "$MODE" = guided ]; then esp="the new EFI system partition on $DISK"; else esp=$EFI_PART; fi
+	def=$(root_disk)
+	if [ "$BOOTED" = uefi ]; then
+		text="This computer was started in UEFI mode, so GRUB is installed on \
+the EFI system partition ($esp).
+
+It can also go in the master boot record of a disk, so that the disk \
+starts on computers in BIOS (legacy) mode too."
+		items+=(efi "EFI system partition only")
+		while read -r name rest; do
+			items+=("$name" "EFI partition + master boot record of $name (${rest:-disk})")
+		done < <(bios_disks)
+	else
+		text="Install the GRUB boot loader in the master boot record of a disk. \
+Choose the disk this computer starts from; usually the one BlankOn is \
+installed on."
+		has_esp && text="$text GRUB is also put on the EFI system partition ($esp)."
+		while read -r name rest; do
+			items+=("$name" "Master boot record of $name (${rest:-disk})")
+		done < <(bios_disks)
+	fi
+	items+=(none "Do not install a boot loader")
+	printf '%s\n' "${items[@]}" | grep -qxF "$def" || def=efi
+	while :; do
+		if ! BOOTLOADER=$(wt --title "Install the GRUB boot loader" --default-item "$def" \
+			--menu "$text" 20 76 6 "${items[@]}"); then
+			tui_cancelled; continue
+		fi
+		[ "$BOOTLOADER" = none ] || return 0
+		wt --title "Install the GRUB boot loader" --defaultno --yesno \
+"Without a boot loader, BlankOn only starts from another boot loader that \
+you set up yourself (for example the GRUB of another installed system).
+
+Continue without a boot loader?" 12 70 && return 0
+		def=$(root_disk)
+	done
 }
 
 tui_questions() {
@@ -637,6 +697,7 @@ tui_questions() {
 	tui_user
 	[ -n "$TIMEZONE" ] || tui_timezone
 	[ -n "$SSH" ] || tui_ssh
+	[ -n "$BOOTLOADER" ] || tui_bootloader
 }
 
 # ------------------------------------------------------------ questions
@@ -670,6 +731,20 @@ else
 	msg=$(check_manual) || die "$msg"
 	BIOS_TARGET=$(bios_target_for "$(part_disk "$ROOT_PART")")
 fi
+case ${BOOTLOADER:-auto} in
+	auto) ;;
+	none) BIOS_TARGET="" INSTALL_EFI=0 ;;
+	efi)
+		has_esp || die "--bootloader efi needs an EFI system partition (--efi)"
+		[ "$BOOTED" = uefi ] || die "this computer was started in BIOS mode: GRUB on the EFI system partition only would not start it"
+		BIOS_TARGET="" ;;
+	/dev/*)
+		BOOTLOADER=$(realpath "$BOOTLOADER")
+		bios_disks | awk '{print $1}' | grep -qxF "$BOOTLOADER" \
+			|| die "GRUB cannot be installed for BIOS on $BOOTLOADER (choose one of: $(bios_disks | awk '{print $1}' | xargs); a GPT disk needs a BIOS boot partition)"
+		BIOS_TARGET=$BOOTLOADER ;;
+	*) die "--bootloader: expected a disk, \"efi\" or \"none\", not \"$BOOTLOADER\"" ;;
+esac
 valid_hostname "$HOSTNAME_NEW" || die "invalid hostname: $HOSTNAME_NEW"
 valid_username "$USERNAME" || die "invalid username: $USERNAME"
 [ -n "$PASSWORD" ] || die "empty password"
@@ -693,15 +768,18 @@ else
   swap       $SWAP_PART  format as swap"
 fi
 GRUB_DESC=""
-[ -z "$EFI_PART" ] && [ "$MODE" = manual ] || GRUB_DESC="UEFI"
-[ -z "$BIOS_TARGET" ] || GRUB_DESC="${GRUB_DESC:+$GRUB_DESC and }BIOS"
+if [ "$INSTALL_EFI" -eq 1 ] && has_esp; then
+	if [ "$MODE" = guided ]; then GRUB_DESC="new EFI system partition"; else GRUB_DESC="EFI partition $EFI_PART"; fi
+fi
+[ -z "$BIOS_TARGET" ] || GRUB_DESC="${GRUB_DESC:+$GRUB_DESC + }MBR of $BIOS_TARGET"
+GRUB_DESC=${GRUB_DESC:-not installed}
 SUMMARY="$LAYOUT
 
   Hostname:  $HOSTNAME_NEW
   User:      $USERNAME ($FULLNAME)
   Timezone:  $TIMEZONE
   SSH:       $([ "$SSH" -eq 1 ] && echo "server enabled" || echo "server disabled")
-  GRUB:      for $GRUB_DESC (started in $BOOTED mode)"
+  GRUB:      $GRUB_DESC"
 
 if [ "$TUI" -eq 1 ]; then
 	if [ "$MODE" = guided ]; then
@@ -939,10 +1017,11 @@ done
 [ -z "$installed" ] || in_target apt-get purge -y -q $installed >/dev/null
 
 progress 81 "Setting up the SSH server..."
-# Host keys must be unique to this installation.
+# No host keys are made here: sshd-keygen.service creates them when the SSH
+# server first starts on the installed system (see its drop-in in
+# /etc/systemd/system/sshd-keygen.service.d/). Drop any the live session made.
 rm -f "$TARGET"/etc/ssh/ssh_host_*
 if [ -x "$TARGET/usr/sbin/sshd" ]; then
-	in_target ssh-keygen -A >/dev/null
 	if [ "$SSH" -eq 1 ]; then
 		in_target systemctl enable ssh.service >/dev/null 2>&1
 	else
@@ -969,7 +1048,7 @@ done
 progress 92 "Installing the GRUB boot loader..."
 [ -f "$TARGET/etc/default/grub" ] || cp "$TARGET/usr/share/grub/default/grub" "$TARGET/etc/default/grub"
 [ -z "$BIOS_TARGET" ] || in_target grub-install --target=i386-pc "$BIOS_TARGET"
-if [ -n "$EFI_PART" ]; then
+if [ -n "$EFI_PART" ] && [ "$INSTALL_EFI" -eq 1 ]; then
 	# Removable-media path (EFI/BOOT/BOOTX64.EFI) works without NVRAM
 	# entries; never replace one that another system put on a kept ESP.
 	if [ ! -e "$TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI" ]; then
