@@ -62,7 +62,8 @@ Manual partitioning (partitions made beforehand, e.g. with cfdisk):
 Both:
   --filesystem FS        filesystem for /: btrfs (default) or ext4
   --hostname NAME        hostname (default: $DEFAULT_HOSTNAME)
-  --user NAME            login name of the first user (member of sudo)
+  --user NAME            login name of the first user, in the sudo group
+                         (default: $DEFAULT_USERNAME)
   --fullname TEXT        full name of the first user
   --password TEXT        password of the first user (prefer the prompt)
   --timezone ZONE        e.g. Asia/Jakarta, UTC (default: $DEFAULT_TIMEZONE)
@@ -371,6 +372,11 @@ text_questions() {
 			valid_keyboard "${KEYBOARD%%:*}" "$( [ "${KEYBOARD#*:}" = "$KEYBOARD" ] || echo "${KEYBOARD#*:}")" && break
 			echo "Unknown keyboard layout: $KEYBOARD"
 		done
+	fi
+	# --yes takes the defaults instead of asking: hostname, user, full name.
+	if [ "$ASSUME_YES" -eq 1 ]; then
+		: "${HOSTNAME_NEW:=$DEFAULT_HOSTNAME}" "${USERNAME:=$DEFAULT_USERNAME}"
+		: "${FULLNAME:=$USERNAME}"
 	fi
 	[ -n "$HOSTNAME_NEW" ] || ask HOSTNAME_NEW "Hostname" "$DEFAULT_HOSTNAME"
 	while [ -z "$USERNAME" ]; do ask USERNAME "Username" "$DEFAULT_USERNAME"; done
