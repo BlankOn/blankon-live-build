@@ -63,6 +63,6 @@ lb config noauto \
   --updates false \
   --backports false \
   --source false \
-  --uefi-secure-boot disable \
+  --uefi-secure-boot enable \
   --win32-loader false \
   "$@"
