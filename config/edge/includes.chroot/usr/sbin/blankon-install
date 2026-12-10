@@ -134,7 +134,30 @@ if [ -d /sys/firmware/efi ]; then BOOTED=uefi; else BOOTED=bios; fi
 # ---------------------------------------------------------------- helpers
 
 # whiptail prints the answer on stderr; swap so $(wt ...) captures it.
-wt() { whiptail --backtitle "$BACKTITLE" "$@" 3>&1 1>&2 2>&3; }
+# whiptail neither wraps nor cuts menu rows: a row wider than the box (a
+# long disk model, say) pushes the whole list over the frame. So menu
+# descriptions are shortened to fit, ending in "...".
+wt() {
+	local args=("$@") i j w tagw=0 max notags=0
+	for i in "${!args[@]}"; do [ "${args[i]}" = --notags ] && notags=1; done
+	for i in "${!args[@]}"; do
+		[ "${args[i]}" = --menu ] || continue
+		w=${args[i + 3]}
+		if [ "$notags" -eq 0 ]; then
+			for ((j = i + 5; j < ${#args[@]}; j += 2)); do
+				[ ${#args[j]} -gt "$tagw" ] && tagw=${#args[j]}
+			done
+			tagw=$((tagw + 1))
+		fi
+		# Rows up to the width less 8 stay inside the frame with a margin.
+		max=$((w - 8 - tagw))
+		for ((j = i + 6; j < ${#args[@]}; j += 2)); do
+			[ ${#args[j]} -gt "$max" ] && args[j]="${args[j]:0:max-3}..."
+		done
+		break
+	done
+	whiptail --backtitle "$BACKTITLE" "${args[@]}" 3>&1 1>&2 2>&3
+}
 
 die() {
 	if [ "$TUI" -eq 1 ] && [ -z "$GAUGE_FD" ]; then
@@ -231,7 +254,7 @@ part_desc() {
 	echo "${d:-partition}"
 }
 part_disk() { echo "/dev/$(lsblk -no PKNAME "$1" | head -n1)"; }
-is_esp_type() { lsblk -dno PARTTYPE "$1" 2>/dev/null | grep -qi '^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$\|^0xef$'; }
+is_esp_type() { grep -qi '^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$\|^0xef$' < <(lsblk -dno PARTTYPE "$1" 2>/dev/null); }
 
 # Where GRUB for BIOS can go in manual mode: an MBR disk, or a GPT disk
 # with a BIOS boot partition. Empty: BIOS booting is not possible.
@@ -240,7 +263,7 @@ bios_target_for() {  # bios_target_for DISK
 	pt=$(blkid -p -s PTTYPE -o value "$1" 2>/dev/null || true)
 	if [ "$pt" = dos ]; then
 		echo "$1"
-	elif [ "$pt" = gpt ] && lsblk -lno PARTTYPE "$1" | grep -qi "^$BIOS_BOOT_GUID$"; then
+	elif [ "$pt" = gpt ] && grep -qi "^$BIOS_BOOT_GUID$" < <(lsblk -lno PARTTYPE "$1"); then
 		echo "$1"
 	fi
 }
@@ -505,7 +528,7 @@ part_items() {
 	for p in $(list_parts); do
 		case " $ROOT_PART $EFI_PART $HOME_PART $SWAP_PART " in *" $p "*) continue ;; esac
 		# BIOS boot partitions belong to GRUB; never offer them.
-		lsblk -dno PARTTYPE "$p" 2>/dev/null | grep -qi "^$BIOS_BOOT_GUID$" && continue
+		grep -qi "^$BIOS_BOOT_GUID$" < <(lsblk -dno PARTTYPE "$p" 2>/dev/null) && continue
 		ITEMS+=("$p" "$(part_desc "$p")")
 	done
 }
@@ -725,11 +748,11 @@ tui_bootloader() {
 		text="This computer was started in UEFI mode, so GRUB is installed on \
 the EFI system partition ($esp).
 
-It can also go in the master boot record of a disk, so that the disk \
+It can also go in the master boot record (MBR) of a disk, so that the disk \
 starts on computers in BIOS (legacy) mode too."
 		items+=(efi "EFI system partition only")
 		while read -r name rest; do
-			items+=("$name" "EFI partition + master boot record of $name (${rest:-disk})")
+			items+=("$name" "EFI partition and MBR (${rest:-disk})")
 		done < <(bios_disks)
 	else
 		text="Install the GRUB boot loader in the master boot record of a disk. \
@@ -737,11 +760,11 @@ Choose the disk this computer starts from; usually the one BlankOn is \
 installed on."
 		has_esp && text="$text GRUB is also put on the EFI system partition ($esp)."
 		while read -r name rest; do
-			items+=("$name" "Master boot record of $name (${rest:-disk})")
+			items+=("$name" "Master boot record (${rest:-disk})")
 		done < <(bios_disks)
 	fi
 	items+=(none "Do not install a boot loader")
-	printf '%s\n' "${items[@]}" | grep -qxF "$def" || def=efi
+	grep -qxF "$def" < <(printf '%s\n' "${items[@]}") || def=efi
 	while :; do
 		if ! BOOTLOADER=$(wt --title "Install the GRUB boot loader" --default-item "$def" \
 			--menu "$text" 20 76 6 "${items[@]}"); then
@@ -810,7 +833,7 @@ BIOS_TARGET=""
 if [ "$MODE" = guided ]; then
 	[ -b "$DISK" ] || die "not a block device: $DISK"
 	DISK=$(realpath "$DISK")
-	list_disks | awk '{print $1}' | grep -qxF "$DISK" \
+	grep -qxF "$DISK" < <(list_disks | awk '{print $1}') \
 		|| die "$DISK is not an installable disk (choose one of: $(list_disks | awk '{print $1}' | xargs))"
 	[ "$(basename "$DISK")" != "$(live_disk)" ] || die "$DISK holds the live medium"
 	BIOS_TARGET=$DISK
@@ -836,7 +859,7 @@ case ${BOOTLOADER:-auto} in
 		BIOS_TARGET="" ;;
 	/dev/*)
 		BOOTLOADER=$(realpath "$BOOTLOADER")
-		bios_disks | awk '{print $1}' | grep -qxF "$BOOTLOADER" \
+		grep -qxF "$BOOTLOADER" < <(bios_disks | awk '{print $1}') \
 			|| die "GRUB cannot be installed for BIOS on $BOOTLOADER (choose one of: $(bios_disks | awk '{print $1}' | xargs); a GPT disk needs a BIOS boot partition)"
 		BIOS_TARGET=$BOOTLOADER ;;
 	*) die "--bootloader: expected a disk, \"efi\" or \"none\", not \"$BOOTLOADER\"" ;;
@@ -1120,7 +1143,7 @@ rm -f "$TARGET/etc/profile.d/blankon-install-hint.sh"
 progress 78 "Removing live-system packages..."
 installed=""
 for p in $LIVE_PACKAGES; do
-	in_target dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" && installed="$installed $p"
+	grep -q "ok installed" < <(in_target dpkg-query -W -f='${Status}' "$p" 2>/dev/null) && installed="$installed $p"
 done
 # shellcheck disable=SC2086
 [ -z "$installed" ] || in_target apt-get purge -y -q $installed >/dev/null
