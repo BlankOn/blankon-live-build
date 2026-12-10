@@ -21,10 +21,11 @@ status: still updated, when fix for release?
 
 #applicationmenu-button image {
     -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
-    min-width: 78px;
-    min-height: 18px;
-    background-image: url("/usr/share/pixmaps/blankon-logo-text-dark.svg");
-    background-size: 78px 18px;
+    -gtk-icon-filter: brightness(13.5);
+    min-width: 34px;
+    min-height: 33px;
+    background-image: url("/usr/share/pixmaps/blankon-logo-dark.svg");
+    background-size: 23px 23px;
     background-repeat: no-repeat;
     background-position: center;
 }
