@@ -1,0 +1,4 @@
+# The Edge services setup with every service bundled (about 500 MB), so
+# blankon-edge-monitoring-setup installs Pi-hole, Uptime Kuma, ntopng,
+# Mikhmon and the rest with no network.
+blankon-edge-monitoring-offline
