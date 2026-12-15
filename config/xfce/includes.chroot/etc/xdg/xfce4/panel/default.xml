@@ -36,6 +36,7 @@
     <property name="plugin-1" type="string" value="whiskermenu">
       <property name="button-icon" type="string" value="/usr/share/pixmaps/blankon-logo-text-dark.svg" />
       <property name="show-button-title" type="bool" value="false" />
+      <property name="position-categories-alternate" type="bool" value="true" />
     </property>
 
     <property name="plugin-2" type="string" value="tasklist">
