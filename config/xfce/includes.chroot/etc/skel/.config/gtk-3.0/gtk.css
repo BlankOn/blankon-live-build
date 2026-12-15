@@ -18,9 +18,9 @@ status: still updated, when fix for release?
     margin-right: 1px;
 }
 */
-
+/*
 #applicationmenu-button image {
-    -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
+    -gtk-icon-transform: scale(0); 
     -gtk-icon-filter: brightness(13.5);
     min-width: 78px;
     min-height: 18px;
@@ -29,7 +29,19 @@ status: still updated, when fix for release?
     background-repeat: no-repeat;
     background-position: center;
 }
-
+*/
+#whiskermenu-button image {
+    min-width: 78px;
+    min-height: 18px;
+    background-image: url("/usr/share/pixmaps/blankon-logo-text-dark.svg");
+    background-size: 78px 18px;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+#whiskermenu-button image {
+    -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
+    -gtk-icon-filter: brightness(13.5);
+}
 
 .xfce4-panel {
     background-color: black;

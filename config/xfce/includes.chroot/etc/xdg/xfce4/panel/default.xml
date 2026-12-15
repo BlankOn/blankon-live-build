@@ -13,7 +13,7 @@
       <property name="length-adjust" type="bool" value="true" />
       <property name="position-locked" type="bool" value="true" />
       <property name="icon-size" type="uint" value="16" />
-      <property name="size" type="uint" value="26" />
+      <property name="size" type="uint" value="36" />
 
       <property name="plugin-ids" type="array">
         <value type="int" value="1" />
@@ -33,7 +33,7 @@
 
   <property name="plugins" type="empty">
 
-    <property name="plugin-1" type="string" value="applicationsmenu">
+    <property name="plugin-1" type="string" value="whiskermenu">
       <property name="button-icon" type="string" value="/usr/share/pixmaps/blankon-logo-text-dark.svg" />
       <property name="show-button-title" type="bool" value="false" />
     </property>
