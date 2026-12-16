@@ -1,0 +1,49 @@
+#!/bin/sh
+set -e
+
+echo "I: Adding third-party APT repositories and installing Pacstall..."
+
+mkdir -p /usr/share/keyrings /etc/apt/keyrings /etc/apt/sources.list.d
+
+# 1. Helium Browser
+curl -fsSL https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc \
+    | gpg --dearmor -o /usr/share/keyrings/helium.gpg
+echo "deb [signed-by=/usr/share/keyrings/helium.gpg] https://pkg.helium.computer/deb stable main" \
+    > /etc/apt/sources.list.d/helium.list
+
+# 2. Brave Browser (repo only)
+curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \
+    https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources \
+    https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+
+# 3. LibreWolf (repo only, official Debian/Ubuntu repo)
+curl -fsSL https://deb.librewolf.net/keyring.gpg \
+    | gpg --dearmor -o /etc/apt/keyrings/librewolf.gpg
+echo "deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/librewolf.gpg] https://deb.librewolf.net bookworm main" \
+    > /etc/apt/sources.list.d/librewolf.list
+
+# 4. OnlyOffice (repo only, official Debian repo)
+curl -fsSL https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE \
+    | gpg --dearmor -o /usr/share/keyrings/onlyoffice.gpg
+echo "deb [signed-by=/usr/share/keyrings/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main" \
+    > /etc/apt/sources.list.d/onlyoffice.list
+
+# 5. VS Code (repo only)
+wget -qO- https://packages.microsoft.com/keys/microsoft.asc \
+    | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/code stable main" \
+    > /etc/apt/sources.list.d/vscode.list
+
+# 6. VSCodium (repo only)
+wget -qO- https://gitlab.com/paulcarroty/vscodium-deb-rpm-repo/raw/master/pub.gpg \
+    | gpg --dearmor -o /usr/share/keyrings/vscodium-archive-keyring.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/vscodium-archive-keyring.gpg] https://download.vscodium.com/debs vscodium main" \
+    > /etc/apt/sources.list.d/vscodium.list
+
+# 7. Chaotic-PPR & Pacstall
+curl -fsSL https://raw.githubusercontent.com/pacstall/chaotic-PPR/refs/heads/master/scripts/add-apt-repo.sh \
+    | bash
+
+apt-get update
+apt-get install -y pacstall

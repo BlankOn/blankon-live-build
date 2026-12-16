@@ -1,0 +1,7 @@
+Package: snapd
+Pin: release *
+Pin-Priority: -10
+
+Package: plasma-discover-backend-snap
+Pin: release *
+Pin-Priority: -10
