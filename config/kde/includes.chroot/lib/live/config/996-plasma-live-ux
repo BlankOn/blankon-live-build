@@ -25,11 +25,17 @@ _HOME="$(getent passwd "${LIVE_USERNAME}" | cut -d: -f6)"
 
 mkdir -p "${_HOME}/.config"
 
-# 1. Direct the Welcome Center to show the Live Installer onboarding screen
-cat > "${_HOME}/.config/plasma-welcomerc" << EOF
-[General]
-LiveEnvironment=true
-LiveInstaller=calamares-install-blankon
+# 1. Place a clean Calamares installer shortcut on Desktop and hide plasma-welcome
+# in live mode to avoid the BlankOn logo overlapping KDE's default install icon.
+mkdir -p "${_HOME}/Desktop" "${_HOME}/.config/autostart"
+if [ -f /usr/share/applications/calamares-install-blankon.desktop ]; then
+	cp /usr/share/applications/calamares-install-blankon.desktop "${_HOME}/Desktop/"
+	chmod +x "${_HOME}/Desktop/calamares-install-blankon.desktop"
+	chown -R "${LIVE_USERNAME}:" "${_HOME}/Desktop"
+fi
+cat > "${_HOME}/.config/autostart/org.kde.plasma-welcome.desktop" << EOF
+[Desktop Entry]
+Hidden=true
 EOF
 
 # 2. Disable KWallet prompt popups in the live session
