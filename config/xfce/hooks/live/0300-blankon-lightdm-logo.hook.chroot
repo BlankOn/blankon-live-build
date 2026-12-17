@@ -12,16 +12,24 @@ fi
 if ! grep -q "$MARKER" "$CSS"; then
     cat >> "$CSS" <<'EOF'
 
+/* BlankOn LightDM - Black Top Panel */
+.lightdm-gtk-greeter #panel_window {
+    background-color: #000000;
+    background-image: none;
+}
+
 /*
  * BlankOn LightDM Logo
  * Custom branding for BlankOn XFCE
  */
 
 .lightdm-gtk-greeter #panel_window menubar {
-    background-image: url("/usr/share/pixmaps/blankon-logo-white-bg-transparent-mono.svg");
+    min-width: 78px;
+    min-height: 18px;
+    background-image: url("/usr/share/pixmaps/blankon-logo-text-bg-black-mono.svg");
     background-repeat: no-repeat;
     background-position: 8px center;
-    background-size: 23px 23px;
+    background-size: 78px 18px;
     padding-left: 26px;
 }
 EOF

@@ -30,6 +30,9 @@ status: still updated, when fix for release?
     background-position: center;
 }
 */
+#whiskermenu-button {
+    padding-right: 0.8px;
+}
 #whiskermenu-button image {
     min-width: 78px;
     min-height: 18px;
@@ -37,6 +40,7 @@ status: still updated, when fix for release?
     background-size: 78px 18px;
     background-repeat: no-repeat;
     background-position: center;
+    padding-left: 14px;
 }
 #whiskermenu-button image {
     -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
