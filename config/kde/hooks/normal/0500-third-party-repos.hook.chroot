@@ -18,9 +18,9 @@ curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources \
     https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
 
 # 3. LibreWolf (repo only, official Debian/Ubuntu repo)
-curl -fsSL https://deb.librewolf.net/keyring.gpg \
-    | gpg --dearmor -o /etc/apt/keyrings/librewolf.gpg
-echo "deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/librewolf.gpg] https://deb.librewolf.net bookworm main" \
+curl -fsSLo /etc/apt/keyrings/librewolf.gpg \
+    https://repo.librewolf.net/keyring.gpg
+echo "deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/librewolf.gpg] https://repo.librewolf.net librewolf main" \
     > /etc/apt/sources.list.d/librewolf.list
 
 # 4. OnlyOffice (repo only, official Debian repo)
@@ -41,9 +41,11 @@ wget -qO- https://gitlab.com/paulcarroty/vscodium-deb-rpm-repo/raw/master/pub.gp
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/vscodium-archive-keyring.gpg] https://download.vscodium.com/debs vscodium main" \
     > /etc/apt/sources.list.d/vscodium.list
 
-# 7. Chaotic-PPR & Pacstall
-curl -fsSL https://raw.githubusercontent.com/pacstall/chaotic-PPR/refs/heads/master/scripts/add-apt-repo.sh \
-    | bash
+# 7. Chaotic-PPR & Pacstall (non-interactive)
+curl -fsSL https://ppr.pacstall.dev/ppr-public-key.asc \
+    | gpg --dearmor -o /usr/share/keyrings/ppr-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/ppr-keyring.gpg arch=amd64] https://ppr.pacstall.dev/pacstall/ pacstall main debian-unstable" \
+    > /etc/apt/sources.list.d/ppr.list
 
 apt-get update
-apt-get install -y pacstall
+apt-get install -y pacstall helium-bin
