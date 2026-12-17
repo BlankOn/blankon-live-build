@@ -26,7 +26,7 @@ if ! grep -q "$MARKER" "$CSS"; then
 .lightdm-gtk-greeter #panel_window menubar {
     min-width: 78px;
     min-height: 18px;
-    background-image: url("/usr/share/pixmaps/blankon-logo-text-bg-black-mono.svg");
+    background-image: url("/usr/share/pixmaps/blankon-logo-text-white-bg-black-mono.svg");
     background-repeat: no-repeat;
     background-position: 8px center;
     background-size: 78px 18px;
