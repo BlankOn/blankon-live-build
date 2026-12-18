@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=BlankOn Theme Synchronization
+Comment=Synchronize global icon theme with XFCE panel dark mode
+Exec=/usr/local/bin/blankon-theme-sync.sh
+Terminal=false
+OnlyShowIn=XFCE;
+StartupNotify=false
