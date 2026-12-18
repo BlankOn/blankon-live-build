@@ -46,12 +46,12 @@ status: still updated, when fix for release?
     -gtk-icon-transform: scale(0); /* Sembunyikan ikon bawaan */
     -gtk-icon-filter: brightness(13.5);
 }
-
+/*
 .xfce4-panel {
     background-color: black;
     color: white;
 }
-
+*/
 wnck-pager {
   background-color: #313435;
   color: #cccccc;
