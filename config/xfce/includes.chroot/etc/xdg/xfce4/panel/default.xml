@@ -13,7 +13,7 @@
       <property name="length-adjust" type="bool" value="true" />
       <property name="position-locked" type="bool" value="true" />
       <property name="icon-size" type="uint" value="16" />
-      <property name="size" type="uint" value="36" />
+      <property name="size" type="uint" value="29" />
 
       <property name="plugin-ids" type="array">
         <value type="int" value="1" />
