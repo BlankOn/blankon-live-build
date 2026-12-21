@@ -10,8 +10,8 @@ DARK_ICON="Papirus-Dark"
 
 WHISKER_PLUGIN="plugin-1"
 
-LIGHT_LOGO="/usr/share/pixmaps/blankon-logo-text-black-bg-white-mono.svg"
-DARK_LOGO="/usr/share/pixmaps/blankon-logo-text-white-bg-black-mono.svg"
+LIGHT_LOGO="/usr/share/pixmaps/blankon-logo-text.svg"
+DARK_LOGO="/usr/share/pixmaps/blankon-logo-text-dark.svg"
 
 apply_theme() {
     local mode
