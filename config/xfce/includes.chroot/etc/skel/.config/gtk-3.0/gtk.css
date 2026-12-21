@@ -7,17 +7,7 @@ Template theme modif buat anuan :)
 status: still updated, when fix for release?
 
 */
-/*
-#applicationmenu-button label {
-    font-family: "Cantarell", sans-serif;
-    font-weight: bold;
-    font-size: 10pt;
-    letter-spacing: -1.5px;
 
-    margin-left: 0px;
-    margin-right: 1px;
-}
-*/
 /*
 #applicationmenu-button image {
     -gtk-icon-transform: scale(0); 
@@ -35,8 +25,8 @@ status: still updated, when fix for release?
     padding-left: 6px;
 }
 #whiskermenu-button image {
-    min-width: 78px;
-    min-height: 18px;
+    min-width: 23px;
+    min-height: 23px;
 /*
     background-image: url("/usr/share/pixmaps/blankon-logo-text-dark.svg");
     background-size: 78px 18px;
@@ -57,6 +47,7 @@ status: still updated, when fix for release?
     color: white;
 }
 */
+/*
 wnck-pager {
   background-color: #313435;
   color: #cccccc;
@@ -70,3 +61,4 @@ wnck-pager:selected {
   background-color: #313435;
   color: #ffffff;
 }
+*/
