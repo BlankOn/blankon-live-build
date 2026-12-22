@@ -1,6 +1,6 @@
 #!/bin/sh
 
-WALLPAPER="/usr/share/backgrounds/blankon/default-desktop.png"
+WALLPAPER="/usr/share/backgrounds/xfce/xfce-mouserace.svg"
 CHANNEL="xfce4-desktop"
 
 [ -f "$WALLPAPER" ] || exit 0
