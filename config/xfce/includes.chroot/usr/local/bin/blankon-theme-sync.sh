@@ -17,17 +17,16 @@ REGISTRY="/usr/share/blankon/theme-sync/icon-theme-pairs.conf"
 
 WHISKER_PLUGIN="plugin-1"
 
-LIGHT_LOGO="/usr/share/pixmaps/blankon-logo-text-black-bg-white-mono.svg"
-DARK_LOGO="/usr/share/pixmaps/blankon-logo-text-white-bg-black-mono.svg"
+LIGHT_LOGO="/usr/share/pixmaps/blankon-logo-text.svg"
+DARK_LOGO="/usr/share/pixmaps/blankon-logo-text-dark.svg"
 
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/blankon"
 STATE_FILE="$STATE_DIR/theme-sync.state"
-LOCK_FILE="$STATE_DIR/theme-sync.lock"
 
 mkdir -p "$STATE_DIR"
 
 # ----------------------------------------------------------
-# Check whether an icon theme is installed.
+# Check installed icon theme.
 # ----------------------------------------------------------
 
 theme_exists() {
@@ -35,23 +34,21 @@ theme_exists() {
     local directory
 
     local search_paths=(
-        "${HOME}/.local/share/icons"
-        "${HOME}/.icons"
+        "$HOME/.local/share/icons"
+        "$HOME/.icons"
         "/usr/local/share/icons"
         "/usr/share/icons"
     )
 
     for directory in "${search_paths[@]}"; do
-        if [[ -f "$directory/$theme/index.theme" ]]; then
-            return 0
-        fi
+        [[ -f "$directory/$theme/index.theme" ]] && return 0
     done
 
     return 1
 }
 
 # ----------------------------------------------------------
-# Resolve selected theme into its base theme.
+# Resolve selected theme into base theme.
 # ----------------------------------------------------------
 
 resolve_base_theme() {
@@ -59,7 +56,7 @@ resolve_base_theme() {
     local base light dark
 
     [[ -f "$REGISTRY" ]] || {
-        echo "$selected"
+        printf '%s\n' "$selected"
         return
     }
 
@@ -69,17 +66,16 @@ resolve_base_theme() {
         if [[ "$selected" == "$base" ||
               "$selected" == "$light" ||
               "$selected" == "$dark" ]]; then
-            echo "$base"
+            printf '%s\n' "$base"
             return
         fi
     done < "$REGISTRY"
 
-    # Unknown theme: preserve original selection.
-    echo "$selected"
+    printf '%s\n' "$selected"
 }
 
 # ----------------------------------------------------------
-# Resolve Light/Dark variant from registry.
+# Resolve Light/Dark variant.
 # ----------------------------------------------------------
 
 resolve_icon_variant() {
@@ -89,7 +85,7 @@ resolve_icon_variant() {
     local base light dark
 
     [[ -f "$REGISTRY" ]] || {
-        echo "$base_theme"
+        printf '%s\n' "$base_theme"
         return
     }
 
@@ -98,20 +94,19 @@ resolve_icon_variant() {
 
         if [[ "$base_theme" == "$base" ]]; then
             if [[ "$mode" == "true" ]]; then
-                echo "$dark"
+                printf '%s\n' "$dark"
             else
-                echo "$light"
+                printf '%s\n' "$light"
             fi
             return
         fi
     done < "$REGISTRY"
 
-    # Theme not registered: do not modify it.
-    echo "$base_theme"
+    printf '%s\n' "$base_theme"
 }
 
 # ----------------------------------------------------------
-# Load saved state.
+# Read saved state.
 # ----------------------------------------------------------
 
 load_state() {
@@ -137,15 +132,28 @@ save_state() {
 }
 
 # ----------------------------------------------------------
-# Apply theme.
+# Set XFConf property, create if missing.
+# ----------------------------------------------------------
+
+set_property() {
+    local channel="$1"
+    local property="$2"
+    local value="$3"
+
+    if xfconf-query -c "$channel" -p "$property" >/dev/null 2>&1; then
+        xfconf-query -c "$channel" -p "$property" -s "$value"
+    else
+        xfconf-query -c "$channel" \
+            -p "$property" --create -t string -s "$value"
+    fi
+}
+
+# ----------------------------------------------------------
+# Apply theme and logo.
 # ----------------------------------------------------------
 
 apply_theme() {
-    # Prevent overlapping executions from both monitors.
-    exec 9>"$LOCK_FILE"
-    flock -n 9 || return
-
-    local mode current_icon target_icon logo
+    local mode current_icon target_icon logo current_logo
 
     mode=$(xfconf-query -c "$PANEL_CHANNEL" \
         -p "$MODE_PROPERTY" 2>/dev/null) || return
@@ -155,7 +163,7 @@ apply_theme() {
 
     load_state
 
-    # Detect manual theme selection.
+    # Detect manual icon theme selection.
     if [[ -z "$BASE_THEME" ]]; then
         BASE_THEME=$(resolve_base_theme "$current_icon")
 
@@ -163,66 +171,51 @@ apply_theme() {
         BASE_THEME=$(resolve_base_theme "$current_icon")
     fi
 
-    # Resolve desired variant.
+    # Determine desired icon variant.
     target_icon=$(resolve_icon_variant "$BASE_THEME" "$mode")
 
-    # Preserve current theme if requested variant is unavailable.
+    # Keep current theme if requested variant is unavailable.
     if ! theme_exists "$target_icon"; then
         target_icon="$current_icon"
     fi
 
-    # Save expected state before changing xfconf.
-    LAST_APPLIED="$target_icon"
-    save_state
-
-    # Apply icon theme.
+    # Apply icon theme if necessary.
     if [[ "$current_icon" != "$target_icon" ]]; then
-        xfconf-query -c "$ICON_CHANNEL" \
-            -p "$ICON_PROPERTY" -s "$target_icon"
+        if xfconf-query -c "$ICON_CHANNEL" \
+            -p "$ICON_PROPERTY" -s "$target_icon" >/dev/null 2>&1; then
+            current_icon="$target_icon"
+        fi
     fi
 
-    # Synchronize BlankOn Whisker logo.
+    LAST_APPLIED="$current_icon"
+
+    # Select BlankOn Whisker logo.
     if [[ "$mode" == "true" ]]; then
         logo="$DARK_LOGO"
     else
         logo="$LIGHT_LOGO"
     fi
 
+    # Update logo only when it actually changes.
     if [[ -f "$logo" ]]; then
-        xfconf-query -c "$PANEL_CHANNEL" \
+        current_logo=$(xfconf-query -c "$PANEL_CHANNEL" \
             -p "/plugins/$WHISKER_PLUGIN/button-icon" \
-            -s "$logo"
+            2>/dev/null || true)
+
+        if [[ "$current_logo" != "$logo" ]]; then
+            set_property "$PANEL_CHANNEL" \
+                "/plugins/$WHISKER_PLUGIN/button-icon" "$logo"
+        fi
     fi
+
+    save_state
 }
 
 # ----------------------------------------------------------
-# Initial synchronization.
+# Main loop.
 # ----------------------------------------------------------
 
-apply_theme
-
-# ----------------------------------------------------------
-# Monitor Light/Dark mode changes.
-# ----------------------------------------------------------
-
-xfconf-query -c "$PANEL_CHANNEL" \
-    -p "$MODE_PROPERTY" --monitor |
-while IFS= read -r _; do
+while true; do
     apply_theme
-done &
-
-MODE_PID=$!
-
-# ----------------------------------------------------------
-# Monitor manual icon theme changes.
-# ----------------------------------------------------------
-
-xfconf-query -c "$ICON_CHANNEL" \
-    -p "$ICON_PROPERTY" --monitor |
-while IFS= read -r _; do
-    apply_theme
-done &
-
-ICON_PID=$!
-
-wait
+    sleep 1
+done
