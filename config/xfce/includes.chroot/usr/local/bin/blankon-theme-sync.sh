@@ -5,6 +5,7 @@ set -u
 # ==========================================================
 # BlankOn XFCE Theme Sync
 # Generic Light/Dark Icon Theme Manager
+# Automatic Variant Discovery
 # ==========================================================
 
 PANEL_CHANNEL="xfce4-panel"
@@ -48,30 +49,123 @@ theme_exists() {
 }
 
 # ----------------------------------------------------------
+# Resolve selected theme using registry.
+# ----------------------------------------------------------
+
+resolve_registry() {
+    local selected="$1"
+    local base light dark
+
+    [[ -f "$REGISTRY" ]] || return 1
+
+    while IFS='|' read -r base light dark; do
+        # Ignore comments and empty entries.
+        [[ -z "$base" || "$base" == \#* ]] && continue
+
+        # Remove Windows-style carriage return.
+        dark="${dark//$'\r'/}"
+
+        if [[ "$selected" == "$base" ||
+              "$selected" == "$light" ||
+              "$selected" == "$dark" ]]; then
+
+            printf '%s|%s|%s\n' "$base" "$light" "$dark"
+            return 0
+        fi
+    done < "$REGISTRY"
+
+    return 1
+}
+
+# ----------------------------------------------------------
+# Automatically discover Light/Dark variants.
+#
+# Supported naming conventions:
+#
+# Theme-Light / Theme-Dark
+# Theme-light / Theme-dark
+# Theme_Light / Theme_Dark
+# Theme_light / Theme_dark
+# Theme.Light / Theme.Dark
+# Theme.light / Theme.dark
+# ThemeLight / ThemeDark
+# Themelight / Themedark
+# ----------------------------------------------------------
+
+discover_icon_variants() {
+    local selected="$1"
+    local base light dark
+    local suffix light_suffix dark_suffix
+    local candidate
+
+    local suffix_pairs=(
+        "-Light|-Dark"
+        "-light|-dark"
+        "_Light|_Dark"
+        "_light|_dark"
+        ".Light|.Dark"
+        ".light|.dark"
+        "Light|Dark"
+        "light|dark"
+    )
+
+    local candidates=("$selected")
+
+    # Registry has priority.
+    if resolve_registry "$selected"; then
+        return 0
+    fi
+
+    # Detect whether the selected theme is already a variant.
+    for suffix in \
+        "-Light" "-light" "_Light" "_light" ".Light" ".light" \
+        "-Dark" "-dark" "_Dark" "_dark" ".Dark" ".dark" \
+        "Light" "light" "Dark" "dark"; do
+
+        if [[ "$selected" == *"$suffix" ]]; then
+            candidate="${selected%"$suffix"}"
+
+            if [[ -n "$candidate" ]]; then
+                candidates+=("$candidate")
+            fi
+        fi
+    done
+
+    # Search for an installed Light/Dark pair.
+    for base in "${candidates[@]}"; do
+
+        for pair in "${suffix_pairs[@]}"; do
+
+            IFS='|' read -r light_suffix dark_suffix <<< "$pair"
+
+            light="${base}${light_suffix}"
+            dark="${base}${dark_suffix}"
+
+            if theme_exists "$light" && theme_exists "$dark"; then
+                printf '%s|%s|%s\n' "$base" "$light" "$dark"
+                return 0
+            fi
+
+        done
+    done
+
+    # No variant found: preserve original theme.
+    printf '%s|%s|%s\n' "$selected" "$selected" "$selected"
+}
+
+# ----------------------------------------------------------
 # Resolve selected theme into base theme.
 # ----------------------------------------------------------
 
 resolve_base_theme() {
     local selected="$1"
-    local base light dark
+    local result base light dark
 
-    [[ -f "$REGISTRY" ]] || {
-        printf '%s\n' "$selected"
-        return
-    }
+    result=$(discover_icon_variants "$selected")
 
-    while IFS='|' read -r base light dark; do
-        [[ -z "$base" || "$base" == \#* ]] && continue
+    IFS='|' read -r base light dark <<< "$result"
 
-        if [[ "$selected" == "$base" ||
-              "$selected" == "$light" ||
-              "$selected" == "$dark" ]]; then
-            printf '%s\n' "$base"
-            return
-        fi
-    done < "$REGISTRY"
-
-    printf '%s\n' "$selected"
+    printf '%s\n' "$base"
 }
 
 # ----------------------------------------------------------
@@ -82,27 +176,17 @@ resolve_icon_variant() {
     local base_theme="$1"
     local mode="$2"
 
-    local base light dark
+    local result base light dark
 
-    [[ -f "$REGISTRY" ]] || {
-        printf '%s\n' "$base_theme"
-        return
-    }
+    result=$(discover_icon_variants "$base_theme")
 
-    while IFS='|' read -r base light dark; do
-        [[ -z "$base" || "$base" == \#* ]] && continue
+    IFS='|' read -r base light dark <<< "$result"
 
-        if [[ "$base_theme" == "$base" ]]; then
-            if [[ "$mode" == "true" ]]; then
-                printf '%s\n' "$dark"
-            else
-                printf '%s\n' "$light"
-            fi
-            return
-        fi
-    done < "$REGISTRY"
-
-    printf '%s\n' "$base_theme"
+    if [[ "$mode" == "true" ]]; then
+        printf '%s\n' "$dark"
+    else
+        printf '%s\n' "$light"
+    fi
 }
 
 # ----------------------------------------------------------
@@ -164,14 +248,13 @@ apply_theme() {
     load_state
 
     # Detect manual icon theme selection.
-    if [[ -z "$BASE_THEME" ]]; then
-        BASE_THEME=$(resolve_base_theme "$current_icon")
+    if [[ -z "$BASE_THEME" ||
+          "$current_icon" != "$LAST_APPLIED" ]]; then
 
-    elif [[ "$current_icon" != "$LAST_APPLIED" ]]; then
         BASE_THEME=$(resolve_base_theme "$current_icon")
     fi
 
-    # Determine desired icon variant.
+    # Determine desired Light/Dark variant.
     target_icon=$(resolve_icon_variant "$BASE_THEME" "$mode")
 
     # Keep current theme if requested variant is unavailable.
@@ -181,8 +264,10 @@ apply_theme() {
 
     # Apply icon theme if necessary.
     if [[ "$current_icon" != "$target_icon" ]]; then
+
         if xfconf-query -c "$ICON_CHANNEL" \
             -p "$ICON_PROPERTY" -s "$target_icon" >/dev/null 2>&1; then
+
             current_icon="$target_icon"
         fi
     fi
@@ -198,6 +283,7 @@ apply_theme() {
 
     # Update logo only when it actually changes.
     if [[ -f "$logo" ]]; then
+
         current_logo=$(xfconf-query -c "$PANEL_CHANNEL" \
             -p "/plugins/$WHISKER_PLUGIN/button-icon" \
             2>/dev/null || true)
