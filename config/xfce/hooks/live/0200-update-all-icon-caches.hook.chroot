@@ -1,0 +1,33 @@
+#!/bin/bash
+set -uo pipefail
+
+ICON_DIR="/usr/share/icons"
+
+echo "[BlankOn XFCE] Generating icon caches for all themes..."
+
+failed=0
+processed=0
+
+for theme_dir in "${ICON_DIR}"/*; do
+    [ -d "$theme_dir" ] || continue
+    [ -f "$theme_dir/index.theme" ] || continue
+
+    theme=$(basename "$theme_dir")
+    echo "[ICON CACHE] ${theme}"
+
+    if gtk-update-icon-cache -f -t "$theme_dir"; then
+        if [ -s "$theme_dir/icon-theme.cache" ]; then
+            echo "[SUCCESS] ${theme}"
+            ((processed+=1))
+        else
+            echo "[WARNING] Cache file missing: ${theme}"
+            ((failed+=1))
+        fi
+    else
+        echo "[WARNING] Failed to generate cache: ${theme}"
+        ((failed+=1))
+    fi
+done
+
+echo "[BlankOn XFCE] Processed: ${processed} themes"
+echo "[BlankOn XFCE] Failed: ${failed} themes"

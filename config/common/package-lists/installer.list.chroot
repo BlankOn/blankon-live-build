@@ -1,3 +1,10 @@
 calamares
 calamares-settings-blankon
 gparted
+
+# Secure Boot support
+efibootmgr
+grub-efi-amd64-bin
+grub-efi-amd64-signed
+mokutil
+shim-signed

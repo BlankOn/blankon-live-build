@@ -1,0 +1,8 @@
+#whiskermenu-button {
+    padding-right: 6px;
+    padding-left: 6px;
+}
+#whiskermenu-button image {
+    min-width: 23px;
+    min-height: 23px;
+}

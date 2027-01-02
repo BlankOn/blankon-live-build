@@ -1,0 +1,3 @@
+[org.gnome.desktop.interface]
+icon-theme='Papirus'
+gtk-theme='Greybird'

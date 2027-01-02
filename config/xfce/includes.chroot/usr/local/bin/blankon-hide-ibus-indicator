@@ -1,0 +1,10 @@
+#!/bin/bash
+set -e
+
+echo "[BlankOn XFCE] Hiding IBus keyboard indicator..."
+
+gsettings set org.freedesktop.ibus.panel show-icon-on-systray false
+
+ibus restart
+
+exit 0

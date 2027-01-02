@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+LIVE_USER="blankon"
+
+if id "$LIVE_USER" >/dev/null 2>&1; then
+    echo "[BlankOn XFCE] Removing password for live user: $LIVE_USER"
+    passwd -d "$LIVE_USER"
+else
+    echo "[BlankOn XFCE] Live user $LIVE_USER not found; skipping."
+fi

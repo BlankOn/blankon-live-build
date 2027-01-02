@@ -1,0 +1,44 @@
+#!/bin/sh
+
+WALLPAPER="/usr/share/backgrounds/blankon/default-desktop.png"
+CHANNEL="xfce4-desktop"
+
+[ -f "$WALLPAPER" ] || exit 0
+
+# Wait until XFCE desktop is running.
+for i in $(seq 1 30); do
+    pgrep -x xfdesktop >/dev/null && break
+    sleep 1
+done
+
+pgrep -x xfdesktop >/dev/null || exit 0
+
+# Allow XFCE configuration service to initialize.
+sleep 2
+
+# Detect connected monitors using Xrandr.
+MONITORS=$(
+    xrandr --query |
+    awk '$2 == "connected" { print $1 }'
+)
+
+# Do not apply a VM-specific fallback on unknown systems.
+[ -n "$MONITORS" ] || exit 0
+
+for MONITOR in $MONITORS; do
+    BASE="/backdrop/screen0/monitor${MONITOR}/workspace0"
+
+    CURRENT=$(xfconf-query -c "$CHANNEL" \
+        -p "$BASE/last-image" 2>/dev/null || true)
+
+    # Set default wallpaper only when no user selection exists.
+    if [ -z "$CURRENT" ]; then
+        xfconf-query -c "$CHANNEL" \
+            -p "$BASE/last-image" --create \
+            -t string -s "$WALLPAPER"
+    fi
+done
+
+xfdesktop --reload
+
+exit 0

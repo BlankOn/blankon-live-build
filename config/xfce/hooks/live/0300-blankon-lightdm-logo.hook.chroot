@@ -1,0 +1,38 @@
+#!/bin/sh
+set -e
+
+CSS="/usr/share/themes/Greybird/gtk-3.0/gtk.css"
+MARKER="BlankOn LightDM Logo"
+
+if [ ! -f "$CSS" ]; then
+    echo "[BlankOn XFCE] Greybird GTK CSS not found!"
+    exit 1
+fi
+
+if ! grep -q "$MARKER" "$CSS"; then
+    cat >> "$CSS" <<'EOF'
+
+/* BlankOn LightDM - Black Top Panel */
+.lightdm-gtk-greeter #panel_window {
+    background-color: #000000;
+    background-image: none;
+}
+
+/*
+ * BlankOn LightDM Logo
+ * Custom branding for BlankOn XFCE
+ */
+
+.lightdm-gtk-greeter #panel_window menubar {
+    min-width: 78px;
+    min-height: 18px;
+    background-image: url("/usr/share/pixmaps/blankon-logo-text-white-bg-black-mono.svg");
+    background-repeat: no-repeat;
+    background-position: 8px center;
+    background-size: 78px 18px;
+    padding-left: 26px;
+}
+EOF
+fi
+
+echo "[BlankOn XFCE] LightDM logo CSS configured."
