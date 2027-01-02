@@ -65,10 +65,10 @@
     </property>
 
     <property name="plugin-8" type="string" value="clock">
-      <property name="digital-layout" type="uint" value="3" />
-      <property name="digital-time-font" type="string" value="Sans Bold 8" />
       <property name="digital-date-font" type="string" value="Sans Bold 8" />
       <property name="digital-date-format" type="string" value="%d %B %Y" />
+      <property name="digital-layout" type="uint" value="1" />
+      <property name="digital-time-font" type="string" value="Sans Bold 8" />
       <property name="mode" type="uint" value="2" />
     </property>
 
